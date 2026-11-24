@@ -1,0 +1,6 @@
+{
+  "name": "Bears Batch Studio",
+  "description": "Nederlandse spraak- en intake-agent voor A Bears Batch productverhalen, smaakprofielen en webshop-eisen.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

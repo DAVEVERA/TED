@@ -1,0 +1,188 @@
+export enum RequirementStatus {
+  OPEN = 'open',
+  NEEDS_CLARIFICATION = 'needs_clarification',
+  COMPLETED = 'completed',
+}
+
+export enum WorkspaceTab {
+  STUDIO = 'studio',
+  DOSSIER = 'dossier',
+  BOTTLES = 'bottles',
+  LOGISTICS = 'logistics',
+  MEDIA_3D = 'media_3d',
+}
+
+export enum ChatModelTier {
+  HYDROGEN = 'gemini-4-hydrogen',
+  FLASH_LITE = 'gemini-3.1-flash-lite',
+  ARGON = 'gemini-4-argon',
+  CARBON = 'gemini-4-carbon',
+}
+
+export interface MediaAssetRecord {
+  id: number | string;
+  kind: 'image' | 'video';
+  title: string;
+  prompt: string;
+  aspectRatio: string;
+  mimeType: string;
+  dataUrl: string;
+  createdAt?: string;
+}
+
+export enum ModuleId {
+  BRAND_VISION = 'brand_vision',
+  BOTTLE_ORIGINS = 'bottle_origins',
+  BOTTLE_COPY_TASTING = 'bottle_copy_tasting',
+  WEBSHOP_PAYMENTS = 'webshop_payments',
+  SHIPPING_CARRIERS = 'shipping_carriers',
+}
+
+export interface InterviewModule {
+  id: ModuleId;
+  order: number;
+  title: string;
+  subtitle: string;
+}
+
+export interface RequirementItem {
+  id: string;
+  moduleId: ModuleId;
+  code: string;
+  title: string;
+  developerQuestion: string;
+  whyNeeded: string;
+  checklist: string[];
+  status: RequirementStatus;
+  capturedAnswer: string;
+  clarificationNote: string;
+  updatedAt?: string;
+}
+
+export interface BottleProfile {
+  id: string;
+  name: string;
+  alias?: string;
+  imageUrl: string;
+  volume?: string;
+  abv?: string;
+  category?: string;
+  liquidAppearance?: string;
+  labelObservations?: string;
+  baseSpiritAndAllergens?: string;
+  keyQuestions?: string[];
+  subtitle: string;
+  tasteTags: string[];
+  storyParagraphs: string[];
+  labelSymbolism: string;
+  ingredients: string;
+  distillationMethod: string;
+  aromaNotes: string;
+  palateNotes: string;
+  finishNotes: string;
+  flavorProfileSummary: string;
+  servingGlass: string;
+  occasionMoment: string;
+  pairingTips: string;
+}
+
+export interface LogisticsSpec {
+  tastingSetsOffered: string;
+  bottleAndPackagingSpec: string;
+  paymentProvider: 'Mollie' | 'Stripe' | 'Nog te bepalen';
+  paymentAccountReady: boolean;
+  paymentHandoverNote: string;
+  shippingCostStandard: string;
+  freeShippingThreshold: string;
+  deliveryTimeframe: string;
+  postNlReady: boolean;
+  dhlReady: boolean;
+  carrierHandoverNote: string;
+}
+
+export type AnnotationKind = 'insight' | 'clarification' | 'storyline' | 'dev_action';
+
+export interface DeveloperAnnotation {
+  id: string;
+  kind: AnnotationKind;
+  topic: string;
+  content: string;
+  timestamp: string;
+  linkedRequirementId?: string;
+}
+
+export interface StorylineEntry {
+  id: string;
+  subject: string;
+  narrativeHook: string;
+  keyThemes: string[];
+  draftParagraphs: string[];
+  updatedAt: string;
+}
+
+export interface TranscriptTurn {
+  id: string;
+  role: 'agent' | 'client' | 'system';
+  text: string;
+  timestamp: string;
+  linkedRequirementId?: string;
+  mode: 'voice' | 'text';
+}
+
+export interface InterviewState {
+  clientName: string;
+  brandName: string;
+  activeRequirementId: string;
+  modules: InterviewModule[];
+  requirements: RequirementItem[];
+  bottles: BottleProfile[];
+  logistics: LogisticsSpec;
+  transcript: TranscriptTurn[];
+  annotations?: DeveloperAnnotation[];
+  storylines?: StorylineEntry[];
+}
+
+export interface ProgressMetrics {
+  total: number;
+  completed: number;
+  needsClarification: number;
+  open: number;
+  percentComplete: number;
+  byModule: Record<
+    ModuleId,
+    {
+      total: number;
+      completed: number;
+      needsClarification: number;
+      percent: number;
+    }
+  >;
+}
+
+export type VoiceName = string;
+
+export type VoiceToneStyle =
+  | 'warm_sharp'
+  | 'calm_deep'
+  | 'energetic_fast'
+  | 'direct_critical';
+
+export interface ElevenLabsVoiceOption {
+  id: string;
+  label: string;
+  character: string;
+  language: string;
+  category: string;
+  previewUrl?: string;
+  sampleLine: string;
+}
+
+export interface VoiceSettings {
+  voiceId: string;
+  voiceName: string;
+  toneStyle: VoiceToneStyle;
+  speakingSpeed: number;
+  stability: number;
+  similarityBoost: number;
+  customPrompt: string;
+}

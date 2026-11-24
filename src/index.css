@@ -1,0 +1,115 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: #faf9f6;
+    color: #181615;
+  }
+
+  h1,
+  h2,
+  .font-editorial {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes speaking-ring-pulse {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.62;
+  }
+  70% {
+    transform: scale(1.48);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.48);
+    opacity: 0;
+  }
+}
+
+@keyframes speaking-wave-oscillate {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes responding-breathe {
+  0%,
+  100% {
+    transform: scale(0.96);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.16);
+    opacity: 0.14;
+  }
+}
+
+.speaking-ring-outer {
+  animation: speaking-ring-pulse 1.75s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.speaking-ring-inner {
+  animation: speaking-ring-pulse 1.75s cubic-bezier(0.16, 1, 0.3, 1) 0.55s infinite;
+  will-change: transform, opacity;
+}
+
+.responding-ring {
+  animation: responding-breathe 1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.speaking-wave-bar {
+  transform-origin: center;
+  will-change: transform;
+}
+
+.speaking-wave-active-1 {
+  animation: speaking-wave-oscillate 0.78s ease-in-out 0ms infinite;
+}
+
+.speaking-wave-active-2 {
+  animation: speaking-wave-oscillate 0.64s ease-in-out 110ms infinite;
+}
+
+.speaking-wave-active-3 {
+  animation: speaking-wave-oscillate 0.72s ease-in-out 210ms infinite;
+}
+
+.speaking-wave-active-4 {
+  animation: speaking-wave-oscillate 0.68s ease-in-out 90ms infinite;
+}
+
+.speaking-wave-active-5 {
+  animation: speaking-wave-oscillate 0.82s ease-in-out 170ms infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .speaking-ring-outer,
+  .speaking-ring-inner,
+  .responding-ring,
+  .speaking-wave-active-1,
+  .speaking-wave-active-2,
+  .speaking-wave-active-3,
+  .speaking-wave-active-4,
+  .speaking-wave-active-5 {
+    animation: none;
+  }
+}
