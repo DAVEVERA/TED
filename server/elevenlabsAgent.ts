@@ -2,6 +2,7 @@ import { ElevenLabsClient, type ElevenLabs } from '@elevenlabs/elevenlabs-js';
 import type { ElevenLabsVoiceOption, InterviewState } from '../src/types/interview';
 import {
   createInitialInterviewState,
+  LOCKED_ELEVENLABS_VOICE_ID,
   VOICE_OPTIONS,
 } from '../src/utils/dossierEngine.ts';
 import { buildDutchInterviewerInstruction } from './interviewAgent.ts';
@@ -30,7 +31,16 @@ export const ELEVENLABS_ASR_KEYWORDS: string[] = [
   'DHL',
 ];
 
+export const FALLBACK_WORKING_DAVE_VOICE_ID = 'svbwrxqlv89QWnaAW0fU';
+export const ELEVENLABS_DEFAULT_TTS_MODEL: ElevenLabs.TtsConversationalModel = 'eleven_v4';
+
 let cachedAgentId: string | null = null;
+let cachedAgentVoiceKey: string | null = null;
+let cachedResolvedVoice: {
+  voiceId: string;
+  modelId: ElevenLabs.TtsConversationalModel;
+  expiresAt: number;
+} | null = null;
 
 export function createElevenLabsClient(): ElevenLabsClient | null {
   const apiKey = process.env.ELEVENLABS_API_KEY;
@@ -324,7 +334,9 @@ export function buildAgentFirstMessage(state: InterviewState): string {
 
 function buildAgentConfigPayload(
   defaultPrompt: string,
-  firstMessage: string
+  firstMessage: string,
+  voiceId: string = LOCKED_ELEVENLABS_VOICE_ID,
+  modelId: ElevenLabs.TtsConversationalModel = ELEVENLABS_DEFAULT_TTS_MODEL
 ): {
   name: string;
   conversationConfig: ElevenLabs.ConversationalConfig;
@@ -344,10 +356,10 @@ function buildAgentConfigPayload(
         },
       },
       tts: {
-        voiceId: VOICE_OPTIONS[0].id,
-        modelId: 'eleven_flash_v2_5',
-        stability: 0.45,
-        similarityBoost: 0.78,
+        voiceId,
+        modelId,
+        stability: 0.5,
+        similarityBoost: 0.75,
         speed: 1.0,
       },
       asr: {
@@ -396,15 +408,109 @@ function buildAgentConfigPayload(
   };
 }
 
-export async function ensureBearsBatchElevenLabsAgent(
+export function resolvePreferredTtsModel(
+  voice: VoiceUsabilityInput
+): ElevenLabs.TtsConversationalModel {
+  const highQuality = new Set(voice.highQualityBaseModelIds ?? []);
+  const ftState = voice.fineTuning?.state ?? {};
+
+  const isFineTunedFor = (model: string): boolean =>
+    ftState[model] === 'fine_tuned' || highQuality.has(model);
+
+  const preferredOrder: ElevenLabs.TtsConversationalModel[] = [
+    'eleven_v4',
+    'eleven_v4_turbo',
+    'eleven_multilingual_v2',
+    'eleven_flash_v2_5',
+  ];
+
+  for (const candidate of preferredOrder) {
+    if (isFineTunedFor(candidate)) {
+      return candidate;
+    }
+  }
+
+  return voice.category === 'professional' ? ELEVENLABS_DEFAULT_TTS_MODEL : 'eleven_flash_v2_5';
+}
+
+export async function resolveWorkingDaveVoice(client: ElevenLabsClient): Promise<{
+  voiceId: string;
+  modelId: ElevenLabs.TtsConversationalModel;
+}> {
+  const now = Date.now();
+  if (cachedResolvedVoice && cachedResolvedVoice.expiresAt > now) {
+    return {
+      voiceId: cachedResolvedVoice.voiceId,
+      modelId: cachedResolvedVoice.modelId,
+    };
+  }
+
+  try {
+    const primary = await client.voices.get(LOCKED_ELEVENLABS_VOICE_ID);
+    if (isUsableElevenLabsVoice(primary)) {
+      const resolved = {
+        voiceId: primary.voiceId || LOCKED_ELEVENLABS_VOICE_ID,
+        modelId: resolvePreferredTtsModel(primary),
+      };
+      cachedResolvedVoice = { ...resolved, expiresAt: now + 60_000 };
+      return resolved;
+    }
+  } catch {
+    // Primary D.A.V.E. PVC not directly usable; check working D.A.V.E. clone below
+  }
+
+  let resolved: { voiceId: string; modelId: ElevenLabs.TtsConversationalModel } = {
+    voiceId: FALLBACK_WORKING_DAVE_VOICE_ID,
+    modelId: 'eleven_flash_v2_5',
+  };
+
+  try {
+    const all = await client.voices.getAll();
+    const daveCandidates = (all.voices ?? []).filter((v) => {
+      const normalized = (v.name ?? '').toLowerCase().replace(/[^a-z]/g, '');
+      return normalized === 'dave' && isUsableElevenLabsVoice(v);
+    });
+    const preferred =
+      daveCandidates.find((v) => v.voiceId === FALLBACK_WORKING_DAVE_VOICE_ID) ??
+      daveCandidates[0];
+    if (preferred?.voiceId) {
+      resolved = {
+        voiceId: preferred.voiceId,
+        modelId: resolvePreferredTtsModel(preferred),
+      };
+    }
+  } catch {
+    // keep fallback
+  }
+
+  cachedResolvedVoice = { ...resolved, expiresAt: now + 60_000 };
+  return resolved;
+}
+
+export async function resolveWorkingDaveVoiceId(
   client: ElevenLabsClient
 ): Promise<string> {
+  const resolved = await resolveWorkingDaveVoice(client);
+  return resolved.voiceId;
+}
+
+export async function ensureBearsBatchElevenLabsAgent(
+  client: ElevenLabsClient,
+  voiceOverride?: { voiceId: string; modelId: ElevenLabs.TtsConversationalModel } | string
+): Promise<string> {
+  const resolved =
+    typeof voiceOverride === 'string'
+      ? { voiceId: voiceOverride, modelId: ELEVENLABS_DEFAULT_TTS_MODEL }
+      : voiceOverride ?? (await resolveWorkingDaveVoice(client));
+  const voiceKey = `${resolved.voiceId}:${resolved.modelId}`;
+
   const envId = process.env.ELEVENLABS_AGENT_ID?.trim();
   if (envId) {
     cachedAgentId = envId;
+    cachedAgentVoiceKey = voiceKey;
     return envId;
   }
-  if (cachedAgentId) {
+  if (cachedAgentId && cachedAgentVoiceKey === voiceKey) {
     return cachedAgentId;
   }
 
@@ -418,21 +524,128 @@ export async function ensureBearsBatchElevenLabsAgent(
   const initial = createInitialInterviewState();
   const payload = buildAgentConfigPayload(
     buildDutchInterviewerInstruction(initial, { includeTranscript: false }),
-    buildAgentFirstMessage(initial)
+    buildAgentFirstMessage(initial),
+    resolved.voiceId,
+    resolved.modelId
   );
 
   if (existing?.agentId) {
     await client.conversationalAi.agents.update(existing.agentId, payload);
     cachedAgentId = existing.agentId;
+    cachedAgentVoiceKey = voiceKey;
     return existing.agentId;
   }
 
   const created = await client.conversationalAi.agents.create(payload);
   cachedAgentId = created.agentId;
+  cachedAgentVoiceKey = voiceKey;
   return created.agentId;
 }
 
-const KNOWN_BY_ID = new Map(VOICE_OPTIONS.map((v) => [v.id, v]));
+export interface VoiceUsabilityInput {
+  category?: string | null;
+  samples?: unknown[] | null;
+  highQualityBaseModelIds?: string[] | null;
+  fineTuning?: {
+    state?: Record<string, string | undefined> | null;
+  } | null;
+}
+
+export function isUsableElevenLabsVoice(voice: VoiceUsabilityInput): boolean {
+  if (voice.category === 'cloned' && Array.isArray(voice.samples) && voice.samples.length === 0) {
+    return false;
+  }
+  if (voice.category !== 'professional') {
+    return true;
+  }
+
+  const models = voice.highQualityBaseModelIds ?? [];
+  if (models.length > 0) {
+    return true;
+  }
+
+  const states = Object.values(voice.fineTuning?.state ?? {});
+  return states.some((s) => s === 'fine_tuned' || s === 'delayed');
+}
+
+export function extractElevenLabsErrorInfo(err: unknown): {
+  statusCode?: number;
+  detailStatus?: string;
+  detailMessage?: string;
+} {
+  const errObj = err as {
+    statusCode?: number;
+    body?: { detail?: { status?: string; message?: string } | string };
+    message?: string;
+  };
+  const statusCode = typeof errObj?.statusCode === 'number' ? errObj.statusCode : undefined;
+  const bodyDetail = errObj?.body?.detail;
+  let detailStatus =
+    typeof bodyDetail === 'object' && bodyDetail !== null ? bodyDetail.status : undefined;
+  let detailMessage =
+    typeof bodyDetail === 'object' && bodyDetail !== null
+      ? bodyDetail.message
+      : typeof bodyDetail === 'string'
+        ? bodyDetail
+        : undefined;
+
+  if (!detailStatus && typeof errObj?.message === 'string') {
+    const statusMatch = /"status"\s*:\s*"([^"]+)"/.exec(errObj.message);
+    if (statusMatch) detailStatus = statusMatch[1];
+    const msgMatch = /"message"\s*:\s*"([^"]+)"/.exec(errObj.message);
+    if (msgMatch) detailMessage = msgMatch[1];
+  }
+
+  return { statusCode, detailStatus, detailMessage };
+}
+
+export function isUnusableVoiceError(err: unknown): boolean {
+  const { statusCode, detailStatus, detailMessage } = extractElevenLabsErrorInfo(err);
+  if (detailStatus === 'voice_not_fine_tuned' || detailStatus === 'voice_not_found') {
+    return true;
+  }
+  const msg = (detailMessage ?? (err instanceof Error ? err.message : '')).toLowerCase();
+  return (
+    (statusCode === 400 || statusCode === 404) &&
+    (msg.includes('not fine-tuned') ||
+      msg.includes('voice_not_fine_tuned') ||
+      msg.includes('voice_not_found'))
+  );
+}
+
+export function formatElevenLabsError(err: unknown, fallbackPrefix: string): {
+  status: number;
+  message: string;
+} {
+  const { statusCode, detailStatus, detailMessage } = extractElevenLabsErrorInfo(err);
+  if (detailStatus === 'voice_not_fine_tuned') {
+    return {
+      status: 400,
+      message:
+        'Stem D.A.V.E. (XO2g9B43jNBCNx5vBRiZ) is nog niet afgerond (fine-tuned) in je ElevenLabs-account en kan door ElevenLabs pas worden afgespeeld zodra fine-tuning is voltooid.',
+    };
+  }
+  if (detailStatus === 'quota_exceeded') {
+    return {
+      status: 402,
+      message:
+        'Je ElevenLabs-credits zijn op. Controleer je abonnement of credits in ElevenLabs.',
+    };
+  }
+  if (statusCode === 401 || statusCode === 403) {
+    return {
+      status: statusCode,
+      message: 'ElevenLabs-sleutel is ongeldig of mist rechten voor deze stem.',
+    };
+  }
+  const cleanDetail =
+    detailMessage ??
+    (err instanceof Error ? err.message.split('\n')[0] : 'Onbekende fout.');
+  return {
+    status: statusCode && statusCode >= 400 && statusCode < 600 ? statusCode : 502,
+    message: `${fallbackPrefix}: ${cleanDetail}`,
+  };
+}
 
 function formatVoiceCharacter(
   voice: ElevenLabs.Voice,
@@ -456,67 +669,23 @@ function formatVoiceCharacter(
 export async function listElevenLabsVoices(
   client: ElevenLabsClient
 ): Promise<ElevenLabsVoiceOption[]> {
-  const response = await client.voices.getAll();
-  const rawVoices = response.voices ?? [];
-
-  const mapped: ElevenLabsVoiceOption[] = rawVoices
-    .filter((v) => {
-      const lang = (v.labels?.language ?? '').toLowerCase();
-      return (
-        lang === 'nl' ||
-        KNOWN_BY_ID.has(v.voiceId) ||
-        v.category === 'premade' ||
-        v.category === 'cloned'
-      );
-    })
-    .map((v) => {
-      const fallback = KNOWN_BY_ID.get(v.voiceId);
-      const shortName =
-        fallback?.label ?? v.name?.split(/\s+[–-]\s+/)[0]?.trim() ?? 'ElevenLabs Stem';
-      const lang = (v.labels?.language ?? fallback?.language ?? 'en').toLowerCase();
-      return {
-        id: v.voiceId,
-        label: shortName,
-        character: formatVoiceCharacter(v, fallback),
-        language: lang,
-        category: v.category ?? 'premade',
-        previewUrl: v.previewUrl ?? undefined,
-        sampleLine:
-          fallback?.sampleLine ??
-          `Hoi, ik ben ${shortName}. Laten we samen het verhaal achter elke fles van A Bear's Batch scherp vastleggen.`,
-      };
-    });
-
-  // Sort: Dutch voices first (matching our curated order when available), then international premade
-  const curatedOrder = new Map(VOICE_OPTIONS.map((v, idx) => [v.id, idx]));
-  mapped.sort((a, b) => {
-    const aCurated = curatedOrder.get(a.id);
-    const bCurated = curatedOrder.get(b.id);
-    if (aCurated !== undefined && bCurated !== undefined) return aCurated - bCurated;
-    if (aCurated !== undefined) return -1;
-    if (bCurated !== undefined) return 1;
-
-    const aNl = a.language === 'nl' ? 0 : 1;
-    const bNl = b.language === 'nl' ? 0 : 1;
-    if (aNl !== bNl) return aNl - bNl;
-
-    return a.label.localeCompare(b.label, 'nl');
-  });
-
-  // Guarantee unique IDs and limit international tail so selector stays crisp
-  const seen = new Set<string>();
-  const dutchAndCurated: ElevenLabsVoiceOption[] = [];
-  const otherPremade: ElevenLabsVoiceOption[] = [];
-
-  for (const voice of mapped) {
-    if (seen.has(voice.id)) continue;
-    seen.add(voice.id);
-    if (voice.language === 'nl' || curatedOrder.has(voice.id)) {
-      dutchAndCurated.push(voice);
-    } else if (otherPremade.length < 6) {
-      otherPremade.push(voice);
-    }
+  const fallback = VOICE_OPTIONS[0];
+  try {
+    const activeVoiceId = await resolveWorkingDaveVoiceId(client);
+    const voice = await client.voices.get(activeVoiceId);
+    const label = voice.name?.trim() || fallback.label;
+    return [
+      {
+        id: voice.voiceId || activeVoiceId,
+        label,
+        character: formatVoiceCharacter(voice, fallback),
+        language: (voice.labels?.language ?? fallback.language).toLowerCase(),
+        category: voice.category ?? fallback.category,
+        previewUrl: voice.previewUrl ?? undefined,
+        sampleLine: fallback.sampleLine,
+      },
+    ];
+  } catch {
+    return [fallback];
   }
-
-  return [...dutchAndCurated, ...otherPremade];
 }

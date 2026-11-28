@@ -90,8 +90,7 @@ function CleanInterviewStageInner({
   const [inputText, setInputText] = useState('');
   const [isVoiceSettingsOpen, setIsVoiceSettingsOpen] = useState(false);
   const [isTranscriptOpen, setIsTranscriptOpen] = useState(false);
-  const [availableVoices, setAvailableVoices] = useState<ElevenLabsVoiceOption[]>(VOICE_OPTIONS);
-  const [showAllVoices, setShowAllVoices] = useState(false);
+  const [lockedVoice, setLockedVoice] = useState<ElevenLabsVoiceOption>(VOICE_OPTIONS[0]);
   const [isRequestingSession, setIsRequestingSession] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
@@ -114,6 +113,7 @@ function CleanInterviewStageInner({
   const voiceSettingsRef = useRef(voiceSettings);
   const onApplyMutationsRef = useRef(onApplyLiveMutations);
   const onAddTranscriptRef = useRef(onAddLiveTranscript);
+  const onUpdateVoiceSettingsRef = useRef(onUpdateVoiceSettings);
   const inputCaptionRef = useRef('');
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const correctionInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -138,10 +138,14 @@ function CleanInterviewStageInner({
   }, [onAddLiveTranscript]);
 
   useEffect(() => {
+    onUpdateVoiceSettingsRef.current = onUpdateVoiceSettings;
+  }, [onUpdateVoiceSettings]);
+
+  useEffect(() => {
     isEditingTranscriptRef.current = isEditingTranscript;
   }, [isEditingTranscript]);
 
-  // Load real ElevenLabs account voices (prioritizing Dutch voices)
+  // Load locked ElevenLabs voice metadata (XO2g9B43jNBCNx5vBRiZ)
   useEffect(() => {
     const controller = new AbortController();
     fetch('/api/elevenlabs/voices', { signal: controller.signal })
@@ -149,11 +153,21 @@ function CleanInterviewStageInner({
         if (!res.ok) return;
         const data = (await res.json()) as { voices?: ElevenLabsVoiceOption[] };
         if (Array.isArray(data.voices) && data.voices.length > 0) {
-          setAvailableVoices(data.voices);
+          const soleVoice = data.voices[0];
+          setLockedVoice(soleVoice);
+          if (
+            voiceSettingsRef.current.voiceId !== soleVoice.id ||
+            voiceSettingsRef.current.voiceName !== soleVoice.label
+          ) {
+            onUpdateVoiceSettingsRef.current({
+              voiceId: soleVoice.id,
+              voiceName: soleVoice.label,
+            });
+          }
         }
       })
       .catch(() => {
-        // Fallback smoothly to curated VOICE_OPTIONS
+        // Fallback smoothly to local metadata for locked voice
       });
     return () => controller.abort();
   }, []);
@@ -424,7 +438,7 @@ function CleanInterviewStageInner({
           tts: data.ttsConfig
             ? {
                 voiceId: data.ttsConfig.voiceId,
-                modelId: data.ttsConfig.modelId ?? 'eleven_flash_v2_5',
+                modelId: data.ttsConfig.modelId ?? 'eleven_v4',
                 speed: data.ttsConfig.speed,
                 stability: data.ttsConfig.stability,
                 similarityBoost: data.ttsConfig.similarityBoost,
@@ -545,9 +559,7 @@ function CleanInterviewStageInner({
   }
 
   async function handlePreviewVoice() {
-    const selectedVoice =
-      availableVoices.find((v) => v.id === voiceSettings.voiceId) ?? availableVoices[0];
-    const targetVoiceId = selectedVoice?.id ?? voiceSettings.voiceId;
+    const targetVoiceId = lockedVoice.id;
     setPreviewError(null);
 
     if (previewAudioRef.current) {
@@ -567,8 +579,8 @@ function CleanInterviewStageInner({
         body: JSON.stringify({
           ...voiceSettings,
           voiceId: targetVoiceId,
-          voiceName: selectedVoice?.label ?? voiceSettings.voiceName,
-          sampleText: selectedVoice?.sampleLine,
+          voiceName: lockedVoice.label,
+          sampleText: lockedVoice.sampleLine,
         }),
       });
       const data = (await response.json()) as {
@@ -626,10 +638,6 @@ function CleanInterviewStageInner({
   const isLiveAgentSpeaking =
     voiceStatus === 'live' && (isAgentSpeaking || Boolean(liveOutputCaption));
 
-  const visibleVoices = showAllVoices
-    ? availableVoices
-    : availableVoices.slice(0, 8);
-
   const presence: SpeakingPresenceState = isLiveAgentSpeaking
     ? 'speaking'
     : voiceStatus === 'live' && isAgentThinking
@@ -646,6 +654,15 @@ function CleanInterviewStageInner({
 
   const isStageElevated =
     presence === 'speaking' || presence === 'thinking' || presence === 'responding';
+
+  const activeUtteranceText =
+    presence === 'speaking'
+      ? liveOutputCaption ||
+        [...dialogueTurns].reverse().find((t) => t.role === 'agent')?.text ||
+        ''
+      : presence === 'listening'
+        ? liveInputCaption || latestUserTarget?.text || ''
+        : [...dialogueTurns].reverse().find((t) => t.role === 'agent')?.text || '';
 
   return (
     <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-4 sm:px-6 py-8 sm:py-12">
@@ -669,6 +686,8 @@ function CleanInterviewStageInner({
             presence={presence}
             agentLevel={agentLevel}
             micLevel={micLevel}
+            utteranceText={activeUtteranceText}
+            toneStyle={voiceSettings.toneStyle}
           />
 
           <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
@@ -807,14 +826,14 @@ function CleanInterviewStageInner({
         </div>
       </section>
 
-      {/* Collapsible Voice & Style Panel (Closed by Default) */}
-      <section aria-label="Stem en spreekstijl" className="mt-5">
+      {/* Collapsible Voice & Style Panel (Hidden) */}
+      <section aria-label="Stem en spreekstijl" className="mt-5 hidden">
         <button
           type="button"
           aria-expanded={isVoiceSettingsOpen}
           aria-controls="voice-settings-panel"
           onClick={() => setIsVoiceSettingsOpen((open) => !open)}
-          className="flex w-full min-h-[44px] items-center justify-between gap-4 rounded-xl border border-stone-200 bg-white px-4 py-3 text-left transition-colors hover:border-stone-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
+          className="hidden w-full min-h-[44px] items-center justify-between gap-4 rounded-xl border border-stone-200 bg-white px-4 py-3 text-left transition-colors hover:border-stone-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
         >
           <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
             <span className="font-medium text-stone-800">Stem &amp; stijl</span>
@@ -845,15 +864,15 @@ function CleanInterviewStageInner({
             id="voice-settings-panel"
             className="mt-2 rounded-xl border border-stone-200 bg-white p-4 space-y-5"
           >
-            {/* 1. Kies ElevenLabs stem */}
+            {/* 1. Vaste ElevenLabs-stem */}
             <div>
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="text-xs font-semibold text-stone-900">
-                    ElevenLabs-stem van de interviewer
+                    Stem: {lockedVoice.label}
                   </span>
                   <span className="block text-[11px] text-stone-500">
-                    Nederlandse &amp; meertalige stemmen uit jouw ElevenLabs-account
+                    {lockedVoice.character}
                   </span>
                 </div>
                 <button
@@ -863,56 +882,11 @@ function CleanInterviewStageInner({
                   className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-stone-200 bg-[#FAF9F6] px-3 py-1 text-xs font-medium text-stone-800 transition-colors hover:border-amber-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
                 >
                   <Volume2 className="h-3.5 w-3.5 text-amber-800" aria-hidden="true" />
-                  {previewingVoiceId === voiceSettings.voiceId
+                  {previewingVoiceId === lockedVoice.id
                     ? 'Afspelen...'
-                    : `Beluister ${voiceSettings.voiceName}`}
+                    : `Beluister ${lockedVoice.label}`}
                 </button>
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                {visibleVoices.map((voice) => {
-                  const selected = voiceSettings.voiceId === voice.id;
-                  return (
-                    <button
-                      key={voice.id}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() =>
-                        onUpdateVoiceSettings({
-                          voiceId: voice.id,
-                          voiceName: voice.label,
-                        })
-                      }
-                      className={`flex flex-col justify-between rounded-lg border px-3 py-2.5 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700 ${
-                        selected
-                          ? 'border-amber-800 bg-amber-50/50 ring-1 ring-amber-800'
-                          : 'border-stone-200 bg-[#FAF9F6] hover:border-stone-400'
-                      }`}
-                    >
-                      <span className="text-xs font-semibold text-stone-950">
-                        {voice.label}
-                      </span>
-                      <span className="mt-1 text-[11px] leading-snug text-stone-600">
-                        {voice.character}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {availableVoices.length > 8 && (
-                <div className="mt-2 flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => setShowAllVoices((v) => !v)}
-                    className="text-xs font-medium text-amber-900 hover:underline cursor-pointer"
-                  >
-                    {showAllVoices
-                      ? 'Toon minder stemmen'
-                      : `Toon alle ${availableVoices.length} stemmen`}
-                  </button>
-                </div>
-              )}
 
               {previewError && (
                 <p role="alert" className="mt-2 text-xs text-red-800">

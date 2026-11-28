@@ -186,3 +186,28 @@ export interface VoiceSettings {
   similarityBoost: number;
   customPrompt: string;
 }
+
+export type BackupTriggerReason = 'scheduled' | 'manual' | 'pre_restore';
+
+export interface DossierBackupSummary {
+  transcriptCount: number;
+  completedRequirements: number;
+  totalRequirements: number;
+  filledBottleFields: number;
+  totalBottleFields: number;
+  bottlesCount: number;
+  storylinesCount: number;
+  annotationsCount: number;
+  paymentProvider: string;
+}
+
+export interface DossierBackupRecord {
+  id: string;
+  createdAt: string;
+  reason: BackupTriggerReason;
+  source: 'cloud' | 'local';
+  summary: DossierBackupSummary;
+  snapshot: InterviewState;
+  markdownExport: string;
+  jsonExport: Record<string, unknown>;
+}

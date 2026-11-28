@@ -368,11 +368,13 @@ test('getLatestUserTranscriptTarget and updateTranscriptTurnText handle live dra
   assert.equal(updateTranscriptTurnText(corrected, 'unknown-id', 'test'), corrected);
 });
 
-test('voice customization helpers validate ElevenLabs voices, clamp speaking speed, and build delivery directives', () => {
-  assert.ok(VOICE_OPTIONS.length >= 6);
-  assert.equal(resolveVoiceName('Thijs'), 'Thijs');
-  assert.equal(resolveVoiceName('Charon'), 'Thomas');
-  assert.equal(resolveVoiceName('UnknownVoice'), 'Emma');
+test('voice customization helpers lock voice solely to XO2g9B43jNBCNx5vBRiZ (D.A.V.E.), clamp speaking speed, and build delivery directives', () => {
+  assert.equal(VOICE_OPTIONS.length, 1);
+  assert.equal(VOICE_OPTIONS[0].id, 'XO2g9B43jNBCNx5vBRiZ');
+  assert.equal(VOICE_OPTIONS[0].label, 'D.A.V.E.');
+  assert.equal(resolveVoiceName('Thijs'), 'D.A.V.E.');
+  assert.equal(resolveVoiceName('Charon'), 'D.A.V.E.');
+  assert.equal(resolveVoiceName('UnknownVoice'), 'D.A.V.E.');
 
   assert.equal(clampSpeakingSpeed(0.5), 0.7);
   assert.equal(clampSpeakingSpeed(1.5), 1.2);
@@ -389,8 +391,8 @@ test('voice customization helpers validate ElevenLabs voices, clamp speaking spe
     customPrompt: 'Korte vragen, weinig intro.',
   });
   assert.deepEqual(normalized, {
-    voiceId: 'DYfqtQfWhbc1Z0SLiCWw',
-    voiceName: 'Thijs',
+    voiceId: 'XO2g9B43jNBCNx5vBRiZ',
+    voiceName: 'D.A.V.E.',
     toneStyle: 'direct_critical',
     speakingSpeed: 0.9,
     stability: 0.6,
@@ -399,7 +401,7 @@ test('voice customization helpers validate ElevenLabs voices, clamp speaking spe
   });
 
   const directive = buildVoiceDeliveryDirective(normalized);
-  assert.match(directive, /Thijs · Direct & kritisch/);
+  assert.match(directive, /D\.A\.V\.E\. · Direct & kritisch/);
   assert.match(directive, /Spreek iets rustiger/);
   assert.match(directive, /Korte vragen, weinig intro\./);
 

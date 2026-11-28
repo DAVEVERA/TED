@@ -21,78 +21,18 @@ import type { ElevenLabsVoiceOption } from '../types/interview';
 
 export type VoiceOptionMeta = ElevenLabsVoiceOption;
 
+export const LOCKED_ELEVENLABS_VOICE_ID = 'XO2g9B43jNBCNx5vBRiZ';
+export const LOCKED_ELEVENLABS_VOICE_NAME = 'D.A.V.E.';
+
 export const VOICE_OPTIONS: VoiceOptionMeta[] = [
   {
-    id: 'OlBRrVAItyi00MuGMbna',
-    label: 'Emma',
-    character: 'Kalm, helder & zelfverzekerd (NL)',
+    id: LOCKED_ELEVENLABS_VOICE_ID,
+    label: LOCKED_ELEVENLABS_VOICE_NAME,
+    character: 'Direct, kritisch & scherp (NL)',
     language: 'nl',
     category: 'professional',
     sampleLine:
-      "Hoi, ik ben Emma. Op alle acht flessen staat Liquor handcrafted by De Beer — vertel, waar begon jouw batch?",
-  },
-  {
-    id: 'DYfqtQfWhbc1Z0SLiCWw',
-    label: 'Thijs',
-    character: 'Natuurlijk, gespreksvaardig & scherp (NL)',
-    language: 'nl',
-    category: 'professional',
-    sampleLine:
-      "Hoi, ik ben Thijs. Laten we scherp kijken naar wat Fragaki, Silkimi en Teposo uniek maakt.",
-  },
-  {
-    id: '94W4cf0CMSgymY1uoRiX',
-    label: 'Noa',
-    character: 'Vlot, warm & toegankelijk (NL)',
-    language: 'nl',
-    category: 'professional',
-    sampleLine:
-      "Hey, ik ben Noa. Zeg eens eerlijk: waarom kiest een koper voor jullie 19% likeur in plaats van een klassieker?",
-  },
-  {
-    id: '49dczJmfGX7RoeudoOPi',
-    label: 'Vincent',
-    character: 'Warm, enthousiast & energiek (NL)',
-    language: 'nl',
-    category: 'professional',
-    sampleLine:
-      "Hallo, ik ben Vincent. Welk verhaal gaat schuil achter de illustratie op het etiket van Colkina?",
-  },
-  {
-    id: 'tvFp0BgJPrEXGoDhDIA4',
-    label: 'Thomas',
-    character: 'Rustig, diep & bedachtzaam (NL)',
-    language: 'nl',
-    category: 'professional',
-    sampleLine:
-      "Goedendag, ik ben Thomas. Laten we samen de kern van A Bear's Batch scherp op papier krijgen.",
-  },
-  {
-    id: 'XJa38TJgDqYhj5mYbSJA',
-    label: 'Bella',
-    character: 'Professioneel, vlot & duidelijk (NL)',
-    language: 'nl',
-    category: 'professional',
-    sampleLine:
-      "Hoi, ik ben Bella. Welke smaaktonen proef je direct terug bij de eerste slok Floreta?",
-  },
-  {
-    id: 'XWw6BayktH5jsnELw9Bc',
-    label: 'Marvin',
-    character: 'Informeel, diep & gegrond (NL)',
-    language: 'nl',
-    category: 'professional',
-    sampleLine:
-      "Hoi, ik ben Marvin. Hoe combineer je die kruidige ondertoon met zacht fruit in jullie receptuur?",
-  },
-  {
-    id: 'JBFqnCBsd6RMkjVDRZzb',
-    label: 'George',
-    character: 'Warm, verhalend & klassiek (EN/Multilingual)',
-    language: 'en',
-    category: 'premade',
-    sampleLine:
-      "Hallo, ik ben George. Op elke fles staat Liquor handcrafted by De Beer — neem me mee naar het ontstaan.",
+      "Hoi, ik ben D.A.V.E. Op alle acht flessen staat Liquor handcrafted by De Beer — vertel, wat maakt jouw batch anders dan de rest?",
   },
 ];
 
@@ -112,8 +52,8 @@ export const VOICE_TONE_PRESETS: VoiceTonePresetMeta[] = [
     label: 'Warm & scherp',
     hint: 'Natuurlijke sparringpartner aan tafel',
     ttsStyle: 'Warm, articulate, curious Dutch interviewer',
-    defaultStability: 0.45,
-    defaultSimilarityBoost: 0.78,
+    defaultStability: 0.5,
+    defaultSimilarityBoost: 0.75,
     promptDirective:
       'Spreek warm, menselijk en scherp geïnteresseerd, alsof je samen aan tafel zit te sparren.',
   },
@@ -149,48 +89,27 @@ export const VOICE_TONE_PRESETS: VoiceTonePresetMeta[] = [
   },
 ];
 
-const LEGACY_GEMINI_TO_ELEVENLABS: Record<string, string> = {
-  kore: 'OlBRrVAItyi00MuGMbna',
-  zephyr: '94W4cf0CMSgymY1uoRiX',
-  puck: '49dczJmfGX7RoeudoOPi',
-  charon: 'tvFp0BgJPrEXGoDhDIA4',
-  fenrir: 'DYfqtQfWhbc1Z0SLiCWw',
-};
-
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
-  voiceId: 'OlBRrVAItyi00MuGMbna',
-  voiceName: 'Emma',
+  voiceId: LOCKED_ELEVENLABS_VOICE_ID,
+  voiceName: LOCKED_ELEVENLABS_VOICE_NAME,
   toneStyle: 'warm_sharp',
   speakingSpeed: 1,
-  stability: 0.45,
-  similarityBoost: 0.78,
+  stability: 0.5,
+  similarityBoost: 0.75,
   customPrompt: '',
 };
 
 export function resolveVoiceOption(
-  voiceIdOrName?: string,
+  _voiceIdOrName?: string,
   extraVoices: VoiceOptionMeta[] = []
 ): VoiceOptionMeta {
-  const pool = [...VOICE_OPTIONS, ...extraVoices];
-  const raw = voiceIdOrName?.trim() ?? '';
-  if (!raw) return VOICE_OPTIONS[0];
-
-  const legacyMappedId = LEGACY_GEMINI_TO_ELEVENLABS[raw.toLowerCase()];
-  if (legacyMappedId) {
-    return pool.find((v) => v.id === legacyMappedId) ?? VOICE_OPTIONS[0];
-  }
-
-  const byId = pool.find((v) => v.id === raw);
-  if (byId) return byId;
-
-  const byLabel = pool.find((v) => v.label.toLowerCase() === raw.toLowerCase());
-  if (byLabel) return byLabel;
-
-  return VOICE_OPTIONS[0];
+  return (
+    extraVoices.find((v) => v.id === LOCKED_ELEVENLABS_VOICE_ID) ?? VOICE_OPTIONS[0]
+  );
 }
 
-export function resolveVoiceName(requested?: string): VoiceName {
-  return resolveVoiceOption(requested).label;
+export function resolveVoiceName(_requested?: string): VoiceName {
+  return LOCKED_ELEVENLABS_VOICE_NAME;
 }
 
 export function resolveVoiceToneStyle(requested?: string): VoiceToneStyle {
@@ -207,12 +126,12 @@ export function clampSpeakingSpeed(speed?: number): number {
 }
 
 export function clampVoiceStability(stability?: number): number {
-  if (typeof stability !== 'number' || !Number.isFinite(stability)) return 0.45;
+  if (typeof stability !== 'number' || !Number.isFinite(stability)) return 0.5;
   return Math.max(0.2, Math.min(0.9, Math.round(stability * 100) / 100));
 }
 
 export function clampSimilarityBoost(similarityBoost?: number): number {
-  if (typeof similarityBoost !== 'number' || !Number.isFinite(similarityBoost)) return 0.78;
+  if (typeof similarityBoost !== 'number' || !Number.isFinite(similarityBoost)) return 0.75;
   return Math.max(0.4, Math.min(0.95, Math.round(similarityBoost * 100) / 100));
 }
 
@@ -223,21 +142,9 @@ export function normalizeVoiceSettings(
   const toneMeta =
     VOICE_TONE_PRESETS.find((t) => t.id === toneStyle) ?? VOICE_TONE_PRESETS[0];
 
-  let voiceId = typeof input?.voiceId === 'string' ? input.voiceId.trim() : '';
-  let voiceName = typeof input?.voiceName === 'string' ? input.voiceName.trim() : '';
-
-  if (voiceId && !LEGACY_GEMINI_TO_ELEVENLABS[voiceId.toLowerCase()]) {
-    const knownById = VOICE_OPTIONS.find((v) => v.id === voiceId);
-    voiceName = voiceName || knownById?.label || DEFAULT_VOICE_SETTINGS.voiceName;
-  } else {
-    const resolved = resolveVoiceOption(voiceId || voiceName);
-    voiceId = resolved.id;
-    voiceName = resolved.label;
-  }
-
   return {
-    voiceId,
-    voiceName,
+    voiceId: LOCKED_ELEVENLABS_VOICE_ID,
+    voiceName: LOCKED_ELEVENLABS_VOICE_NAME,
     toneStyle,
     speakingSpeed: clampSpeakingSpeed(input?.speakingSpeed),
     stability:

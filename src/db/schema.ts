@@ -1,6 +1,6 @@
 import { relations } from 'drizzle-orm';
 import { integer, jsonb, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
-import type { InterviewState } from '../types/interview.ts';
+import type { DossierBackupSummary, InterviewState } from '../types/interview.ts';
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -19,6 +19,19 @@ export const dossiers = pgTable('dossiers', {
   clientName: text('client_name').notNull(),
   stateJson: jsonb('state_json').$type<InterviewState>().notNull(),
   updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const dossierBackups = pgTable('dossier_backups', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull(),
+  reason: text('reason').notNull().default('scheduled'),
+  summaryJson: jsonb('summary_json').$type<DossierBackupSummary>().notNull(),
+  stateJson: jsonb('state_json').$type<InterviewState>().notNull(),
+  markdownSnapshot: text('markdown_snapshot').notNull(),
+  jsonSnapshot: jsonb('json_snapshot').$type<Record<string, unknown>>().notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
 export const mediaAssets = pgTable('media_assets', {
@@ -40,12 +53,20 @@ export const usersRelations = relations(users, ({ one, many }) => ({
     fields: [users.id],
     references: [dossiers.userId],
   }),
+  backups: many(dossierBackups),
   mediaAssets: many(mediaAssets),
 }));
 
 export const dossiersRelations = relations(dossiers, ({ one }) => ({
   owner: one(users, {
     fields: [dossiers.userId],
+    references: [users.id],
+  }),
+}));
+
+export const dossierBackupsRelations = relations(dossierBackups, ({ one }) => ({
+  owner: one(users, {
+    fields: [dossierBackups.userId],
     references: [users.id],
   }),
 }));

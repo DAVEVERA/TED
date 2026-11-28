@@ -18,8 +18,11 @@ import {
   buildAgentFirstMessage,
   createElevenLabsClient,
   ELEVENLABS_ASR_KEYWORDS,
+  ELEVENLABS_DEFAULT_TTS_MODEL,
   ensureBearsBatchElevenLabsAgent,
+  formatElevenLabsError,
   listElevenLabsVoices,
+  resolveWorkingDaveVoice,
 } from './server/elevenlabsAgent.ts';
 import {
   buildDutchInterviewerInstruction,
@@ -36,6 +39,7 @@ import {
   applyStorylineUpsert,
   buildDeveloperJsonExport,
   createInitialInterviewState,
+  LOCKED_ELEVENLABS_VOICE_NAME,
   normalizeVoiceSettings,
   parseDataUrl,
   resolveChatModel,
@@ -46,15 +50,21 @@ import {
   VOICE_TONE_PRESETS,
 } from './src/utils/dossierEngine.ts';
 import {
+  createUserDossierBackup,
   createUserMediaAsset,
+  deleteUserDossierBackup,
   deleteUserMediaAsset,
   getUserDossier,
+  listUserDossierBackups,
   listUserMediaAssets,
+  runScheduledDossierBackups,
   saveUserDossier,
 } from './src/db/repository.ts';
+import { BACKUP_INTERVAL_MS } from './src/utils/backupManager.ts';
 import { type AuthRequest, requireAuth } from './src/middleware/auth.ts';
 import type {
   AnnotationKind,
+  BackupTriggerReason,
   InterviewState,
   RequirementStatus,
   VoiceSettings,
@@ -75,7 +85,7 @@ async function startServer() {
       geminiConfigured: Boolean(ai),
       elevenLabsConfigured: Boolean(el),
       liveEngine: 'elevenlabs-agents',
-      ttsModel: 'eleven_flash_v2_5',
+      ttsModel: ELEVENLABS_DEFAULT_TTS_MODEL,
       chatModel: 'gemini-4-hydrogen',
       imageModel: 'gemini-nano-banana-2.1',
       videoModel: 'gemini-omni-1.2-flash',
@@ -128,7 +138,8 @@ async function startServer() {
 
       const currentState = body?.state ?? createInitialInterviewState();
       const normalizedVoice = normalizeVoiceSettings(body?.voiceSettings);
-      const agentId = await ensureBearsBatchElevenLabsAgent(el);
+      const activeVoice = await resolveWorkingDaveVoice(el);
+      const agentId = await ensureBearsBatchElevenLabsAgent(el, activeVoice);
       const signed = await el.conversationalAi.conversations.getSignedUrl({
         agentId,
       });
@@ -146,22 +157,19 @@ async function startServer() {
         firstMessage,
         asrKeywords: ELEVENLABS_ASR_KEYWORDS,
         ttsConfig: {
-          voiceId: normalizedVoice.voiceId,
-          modelId: 'eleven_flash_v2_5',
+          voiceId: activeVoice.voiceId,
+          modelId: activeVoice.modelId,
           speed: normalizedVoice.speakingSpeed,
           stability: normalizedVoice.stability,
           similarityBoost: normalizedVoice.similarityBoost,
         },
-        voiceName: normalizedVoice.voiceName,
+        voiceName: LOCKED_ELEVENLABS_VOICE_NAME,
       });
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Kon geen ElevenLabs-gesprekssessie starten.';
+      const formatted = formatElevenLabsError(err, 'Kon ElevenLabs-gesprek niet starten');
       console.error('Error in POST /api/elevenlabs/session:', err);
-      res.status(502).json({
-        error: `Kon ElevenLabs-gesprek niet starten: ${msg}`,
+      res.status(formatted.status).json({
+        error: formatted.message,
       });
     }
   });
@@ -362,16 +370,16 @@ Geef uitsluitend de 4 alinea's terug als JSON-array van 4 strings.`;
         return;
       }
 
-      const voiceMeta =
-        VOICE_OPTIONS.find((v) => v.id === normalized.voiceId) ?? VOICE_OPTIONS[0];
+      const activeVoice = await resolveWorkingDaveVoice(el);
+      const voiceMeta = VOICE_OPTIONS[0];
       const text =
         typeof body?.sampleText === 'string' && body.sampleText.trim().length > 0
           ? body.sampleText.trim().slice(0, 320)
-          : voiceMeta.sampleLine.replace(voiceMeta.label, normalized.voiceName);
+          : voiceMeta.sampleLine;
 
-      const audioStream = await el.textToSpeech.convert(normalized.voiceId, {
+      const audioStream = await el.textToSpeech.convert(activeVoice.voiceId, {
         text,
-        modelId: 'eleven_flash_v2_5',
+        modelId: activeVoice.modelId,
         languageCode: 'nl',
         outputFormat: 'mp3_44100_128',
         voiceSettings: {
@@ -401,14 +409,14 @@ Geef uitsluitend de 4 alinea's terug als JSON-array van 4 strings.`;
       res.json({
         audioBase64: audioBuffer.toString('base64'),
         mimeType: 'audio/mpeg',
-        voiceId: normalized.voiceId,
-        voiceName: normalized.voiceName,
+        voiceId: activeVoice.voiceId,
+        modelId: activeVoice.modelId,
+        voiceName: LOCKED_ELEVENLABS_VOICE_NAME,
       });
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Kon stemvoorbeeld niet afspelen.';
+      const formatted = formatElevenLabsError(err, 'Kon ElevenLabs-stemvoorbeeld niet afspelen');
       console.error('Error in /api/voice/preview:', err);
-      res.status(502).json({ error: `Kon ElevenLabs-stemvoorbeeld niet afspelen: ${msg}` });
+      res.status(formatted.status).json({ error: formatted.message });
     }
   });
 
@@ -632,6 +640,58 @@ Geef uitsluitend de 4 alinea's terug als JSON-array van 4 strings.`;
     } catch (err) {
       console.error('PUT /api/dossier failed:', err);
       res.status(500).json({ error: 'Kon dossier niet opslaan.' });
+    }
+  });
+
+  app.get('/api/dossier/backups', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const email = req.user!.email ?? '';
+      const backups = await listUserDossierBackups(uid, email);
+      res.json({ backups, intervalMinutes: 15 });
+    } catch (err) {
+      console.error('GET /api/dossier/backups failed:', err);
+      res.status(500).json({ error: 'Kon dossier-backups niet ophalen.' });
+    }
+  });
+
+  app.post('/api/dossier/backups', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const email = req.user!.email ?? '';
+      const { state, reason } = req.body as {
+        state?: InterviewState;
+        reason?: BackupTriggerReason;
+      };
+      if (!state || !Array.isArray(state.requirements) || !Array.isArray(state.bottles)) {
+        res.status(400).json({ error: 'Ongeldig dossier-formaat voor backup.' });
+        return;
+      }
+      const safeReason: BackupTriggerReason =
+        reason === 'manual' || reason === 'pre_restore' ? reason : 'scheduled';
+      const backup = await createUserDossierBackup(uid, email, state, safeReason);
+      res.json({ backup });
+    } catch (err) {
+      console.error('POST /api/dossier/backups failed:', err);
+      res.status(500).json({ error: 'Kon dossier-backup niet opslaan.' });
+    }
+  });
+
+  app.delete('/api/dossier/backups/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const email = req.user!.email ?? '';
+      const rawId = String(req.params.id ?? '').replace(/^cloud-/, '');
+      const backupId = Number(rawId);
+      if (!Number.isFinite(backupId)) {
+        res.status(400).json({ error: 'Ongeldig backup-ID.' });
+        return;
+      }
+      await deleteUserDossierBackup(uid, email, backupId);
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('DELETE /api/dossier/backups/:id failed:', err);
+      res.status(500).json({ error: 'Kon dossier-backup niet verwijderen.' });
     }
   });
 
@@ -1058,7 +1118,10 @@ Geef uitsluitend de 4 alinea's terug als JSON-array van 4 strings.`;
     });
   } else {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1067,6 +1130,16 @@ Geef uitsluitend de 4 alinea's terug als JSON-array van 4 strings.`;
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Bears Batch Studio server running on http://localhost:${PORT}`);
   });
+
+  const backupTimer = setInterval(() => {
+    void runScheduledDossierBackups().catch((err) => {
+      console.warn(
+        'Scheduled 15m cloud backup skipped:',
+        err instanceof Error ? err.message : 'unknown error'
+      );
+    });
+  }, BACKUP_INTERVAL_MS);
+  backupTimer.unref?.();
 }
 
 function applyMutationLocally(

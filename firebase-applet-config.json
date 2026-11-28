@@ -3,6 +3,7 @@
   "appId": "1:973385496956:web:4e29dc67450e86c5f68cf9",
   "apiKey": "AIzaSyDNZ2PvEIFGZaumOLwqGSHKmpfR_cK2FI8",
   "authDomain": "mrj-billing.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-bearsbatchstudio-f4452c76-24a9-4e71-9804-713812ee8b1f",
   "storageBucket": "mrj-billing.firebasestorage.app",
   "messagingSenderId": "973385496956",
   "measurementId": "",

@@ -10,12 +10,24 @@ import { DeveloperDossierModal } from './components/DeveloperDossierModal';
 import { MinimalHeader } from './components/MinimalHeader';
 import { auth, googleAuthProvider } from './lib/firebase';
 import {
+  BackupTriggerReason,
   BottleProfile,
   ChatModelTier,
+  DossierBackupRecord,
   InterviewState,
   VoiceSettings,
 } from './types/interview';
 import { applyClientMutations, ClientMutation } from './utils/clientMutations';
+import {
+  appendBackupRecord,
+  createBackupRecord,
+  isBackupDue,
+  loadLocalBackups,
+  MAX_CLOUD_BACKUPS,
+  MAX_LOCAL_BACKUPS,
+  mergeCloudAndLocalBackups,
+  saveLocalBackups,
+} from './utils/backupManager';
 import {
   appendTranscriptTurn,
   applyBottleUpdate,
@@ -110,12 +122,30 @@ export default function App() {
   const [isDossierOpen, setIsDossierOpen] = useState(false);
   const [isSendingText, setIsSendingText] = useState(false);
   const [apiBannerError, setApiBannerError] = useState<string | null>(null);
+  const [backups, setBackups] = useState<DossierBackupRecord[]>(() => loadLocalBackups());
+  const [isBackupBusy, setIsBackupBusy] = useState(false);
 
   // Firebase user + strictly in-memory ID token
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isAuthBusy, setIsAuthBusy] = useState(false);
   const idTokenRef = useRef<string | null>(null);
   const skipNextCloudSyncRef = useRef(false);
+  const stateRef = useRef(state);
+  const backupsRef = useRef(backups);
+  const currentUserRef = useRef<User | null>(null);
+  const backupInFlightRef = useRef(false);
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+
+  useEffect(() => {
+    backupsRef.current = backups;
+  }, [backups]);
+
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
 
   // Persist locally as guest fallback
   useEffect(() => {
@@ -171,9 +201,14 @@ export default function App() {
       if (!token) return;
 
       try {
-        const dossierRes = await fetch('/api/dossier', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const [dossierRes, backupsRes] = await Promise.all([
+          fetch('/api/dossier', {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+          fetch('/api/dossier/backups', {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+        ]);
 
         if (dossierRes.ok) {
           const dossierData = (await dossierRes.json()) as {
@@ -188,6 +223,21 @@ export default function App() {
             setState(normalizeState(dossierData.dossier));
           }
         }
+
+        if (backupsRes.ok) {
+          const backupsData = (await backupsRes.json()) as {
+            backups?: DossierBackupRecord[];
+          };
+          if (Array.isArray(backupsData.backups)) {
+            setBackups((prev) =>
+              mergeCloudAndLocalBackups(
+                backupsData.backups ?? [],
+                prev.filter((b) => b.source === 'local'),
+                MAX_CLOUD_BACKUPS
+              )
+            );
+          }
+        }
       } catch {
         // Silent fallback; user still retains local state
       }
@@ -195,6 +245,119 @@ export default function App() {
 
     return () => unsubscribe();
   }, [getFreshToken]);
+
+  const performBackup = useCallback(
+    async (reason: BackupTriggerReason = 'scheduled') => {
+      if (backupInFlightRef.current) return;
+      backupInFlightRef.current = true;
+      if (reason === 'manual') {
+        setIsBackupBusy(true);
+      }
+
+      try {
+        const snapshotState = stateRef.current;
+        const localRecord = createBackupRecord(snapshotState, {
+          reason,
+          source: 'local',
+        });
+
+        const nextLocal = appendBackupRecord(
+          loadLocalBackups(),
+          localRecord,
+          MAX_LOCAL_BACKUPS
+        );
+        saveLocalBackups(nextLocal);
+
+        setBackups((prev) =>
+          appendBackupRecord(prev, localRecord, MAX_CLOUD_BACKUPS)
+        );
+
+        const user = currentUserRef.current;
+        if (user) {
+          const token = await getFreshToken(user);
+          if (token) {
+            const res = await fetch('/api/dossier/backups', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ state: snapshotState, reason }),
+            });
+            if (res.ok) {
+              const data = (await res.json()) as { backup?: DossierBackupRecord };
+              if (data.backup) {
+                setBackups((prev) => {
+                  const withoutLocalDup = prev.filter((b) => b.id !== localRecord.id);
+                  return appendBackupRecord(
+                    withoutLocalDup,
+                    data.backup!,
+                    MAX_CLOUD_BACKUPS
+                  );
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        // Local backup is already persisted in localStorage
+      } finally {
+        backupInFlightRef.current = false;
+        if (reason === 'manual') {
+          setIsBackupBusy(false);
+        }
+      }
+    },
+    [getFreshToken]
+  );
+
+  // Automatic 15-minute backup scheduler (checks every 60s so sleep/wake never drifts)
+  useEffect(() => {
+    const checkAndRun = () => {
+      const latestIso = backupsRef.current[0]?.createdAt ?? null;
+      if (isBackupDue(latestIso)) {
+        void performBackup('scheduled');
+      }
+    };
+
+    const initialTimer = window.setTimeout(checkAndRun, 3000);
+    const heartbeat = window.setInterval(checkAndRun, 60_000);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(heartbeat);
+    };
+  }, [performBackup]);
+
+  const handleRestoreBackup = useCallback(
+    async (backup: DossierBackupRecord) => {
+      await performBackup('pre_restore');
+      setState(normalizeState(backup.snapshot));
+    },
+    [performBackup]
+  );
+
+  const handleDeleteBackup = useCallback(
+    async (backup: DossierBackupRecord) => {
+      const updatedLocal = loadLocalBackups().filter((b) => b.id !== backup.id);
+      saveLocalBackups(updatedLocal);
+      setBackups((prev) => prev.filter((b) => b.id !== backup.id));
+
+      if (backup.source === 'cloud' && currentUserRef.current) {
+        const token = await getFreshToken(currentUserRef.current);
+        if (token) {
+          try {
+            await fetch(`/api/dossier/backups/${encodeURIComponent(backup.id)}`, {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${token}` },
+            });
+          } catch {
+            // ignore network failure
+          }
+        }
+      }
+    },
+    [getFreshToken]
+  );
 
   // Debounced sync to server when signed in
   useEffect(() => {
@@ -443,10 +606,16 @@ export default function App() {
       <DeveloperDossierModal
         isOpen={isDossierOpen}
         state={state}
+        backups={backups}
+        isBackupBusy={isBackupBusy}
+        isCloudBackupEnabled={Boolean(currentUser)}
         onClose={() => setIsDossierOpen(false)}
         onFocusRequirement={handleSelectRequirement}
         onUpdateBottle={handleUpdateBottle}
         onExpandBottleCopy={handleExpandBottleCopy}
+        onCreateBackupNow={() => performBackup('manual')}
+        onRestoreBackup={handleRestoreBackup}
+        onDeleteBackup={handleDeleteBackup}
         onResetDossier={handleResetDossier}
       />
     </div>

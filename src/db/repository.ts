@@ -1,7 +1,20 @@
-import { and, desc, eq } from 'drizzle-orm';
-import type { InterviewState } from '../types/interview.ts';
+import { and, desc, eq, inArray } from 'drizzle-orm';
+import type {
+  BackupTriggerReason,
+  DossierBackupRecord,
+  InterviewState,
+} from '../types/interview.ts';
+import {
+  BACKUP_INTERVAL_MS,
+  buildBackupSummary,
+  MAX_CLOUD_BACKUPS,
+} from '../utils/backupManager.ts';
+import {
+  buildDeveloperJsonExport,
+  buildMarkdownBrief,
+} from '../utils/dossierEngine.ts';
 import { db } from './index.ts';
-import { dossiers, mediaAssets, users } from './schema.ts';
+import { dossierBackups, dossiers, mediaAssets, users } from './schema.ts';
 
 export async function getOrCreateUser(uid: string, email: string) {
   try {
@@ -71,6 +84,148 @@ export async function saveUserDossier(
     console.error('Database error in saveUserDossier:', error);
     throw new Error('Kan dossier niet opslaan.', { cause: error });
   }
+}
+
+function mapBackupRow(row: typeof dossierBackups.$inferSelect): DossierBackupRecord {
+  const reason: BackupTriggerReason =
+    row.reason === 'manual' || row.reason === 'pre_restore' ? row.reason : 'scheduled';
+  return {
+    id: `cloud-${row.id}`,
+    createdAt: (row.createdAt ?? new Date()).toISOString(),
+    reason,
+    source: 'cloud',
+    summary: row.summaryJson,
+    snapshot: row.stateJson,
+    markdownExport: row.markdownSnapshot,
+    jsonExport: row.jsonSnapshot,
+  };
+}
+
+async function insertBackupForUserId(
+  userId: number,
+  state: InterviewState,
+  reason: BackupTriggerReason
+): Promise<DossierBackupRecord> {
+  const summary = buildBackupSummary(state);
+  const markdownSnapshot = buildMarkdownBrief(state);
+  const jsonSnapshot = buildDeveloperJsonExport(state);
+
+  const inserted = await db
+    .insert(dossierBackups)
+    .values({
+      userId,
+      reason,
+      summaryJson: summary,
+      stateJson: state,
+      markdownSnapshot,
+      jsonSnapshot,
+      createdAt: new Date(),
+    })
+    .returning();
+
+  // Keep only the newest MAX_CLOUD_BACKUPS snapshots per user
+  const allRows = await db
+    .select({ id: dossierBackups.id })
+    .from(dossierBackups)
+    .where(eq(dossierBackups.userId, userId))
+    .orderBy(desc(dossierBackups.createdAt));
+
+  if (allRows.length > MAX_CLOUD_BACKUPS) {
+    const staleIds = allRows.slice(MAX_CLOUD_BACKUPS).map((r) => r.id);
+    if (staleIds.length > 0) {
+      await db
+        .delete(dossierBackups)
+        .where(
+          and(
+            eq(dossierBackups.userId, userId),
+            inArray(dossierBackups.id, staleIds)
+          )
+        );
+    }
+  }
+
+  return mapBackupRow(inserted[0]);
+}
+
+export async function listUserDossierBackups(
+  uid: string,
+  email: string
+): Promise<DossierBackupRecord[]> {
+  try {
+    const user = await getOrCreateUser(uid, email);
+    const rows = await db
+      .select()
+      .from(dossierBackups)
+      .where(eq(dossierBackups.userId, user.id))
+      .orderBy(desc(dossierBackups.createdAt))
+      .limit(MAX_CLOUD_BACKUPS);
+    return rows.map(mapBackupRow);
+  } catch (error) {
+    console.error('Database error in listUserDossierBackups:', error);
+    throw new Error('Kan dossier-backups niet ophalen.', { cause: error });
+  }
+}
+
+export async function createUserDossierBackup(
+  uid: string,
+  email: string,
+  state: InterviewState,
+  reason: BackupTriggerReason = 'scheduled'
+): Promise<DossierBackupRecord> {
+  try {
+    const user = await getOrCreateUser(uid, email);
+    await saveUserDossier(uid, email, state);
+    return await insertBackupForUserId(user.id, state, reason);
+  } catch (error) {
+    console.error('Database error in createUserDossierBackup:', error);
+    throw new Error('Kan dossier-backup niet opslaan.', { cause: error });
+  }
+}
+
+export async function deleteUserDossierBackup(
+  uid: string,
+  email: string,
+  backupId: number
+) {
+  try {
+    const user = await getOrCreateUser(uid, email);
+    await db
+      .delete(dossierBackups)
+      .where(
+        and(eq(dossierBackups.id, backupId), eq(dossierBackups.userId, user.id))
+      );
+  } catch (error) {
+    console.error('Database error in deleteUserDossierBackup:', error);
+    throw new Error('Kan dossier-backup niet verwijderen.', { cause: error });
+  }
+}
+
+export async function runScheduledDossierBackups(): Promise<number> {
+  const allDossiers = await db.select().from(dossiers);
+  let createdCount = 0;
+  const nowMs = Date.now();
+
+  for (const row of allDossiers) {
+    const latest = await db
+      .select({ createdAt: dossierBackups.createdAt })
+      .from(dossierBackups)
+      .where(eq(dossierBackups.userId, row.userId))
+      .orderBy(desc(dossierBackups.createdAt))
+      .limit(1);
+
+    const lastBackupMs = latest[0]?.createdAt?.getTime() ?? 0;
+    const updatedMs = row.updatedAt?.getTime() ?? 0;
+
+    if (
+      lastBackupMs === 0 ||
+      (nowMs - lastBackupMs >= BACKUP_INTERVAL_MS && updatedMs > lastBackupMs)
+    ) {
+      await insertBackupForUserId(row.userId, row.stateJson, 'scheduled');
+      createdCount += 1;
+    }
+  }
+
+  return createdCount;
 }
 
 export async function listUserMediaAssets(uid: string, email: string) {

@@ -3,19 +3,27 @@ import {
   Check,
   CheckCircle2,
   Circle,
+  Clock,
   Copy,
   Download,
+  History,
   Mic,
   PenLine,
   RotateCcw,
+  Trash2,
   Wine,
   X,
 } from 'lucide-react';
 import {
   BottleProfile,
+  DossierBackupRecord,
   InterviewState,
   RequirementStatus,
 } from '../types/interview';
+import {
+  buildBackupDownloadFilename,
+  getNextBackupIso,
+} from '../utils/backupManager';
 import {
   AVAILABLE_TASTE_TAGS,
   buildDeveloperJsonExport,
@@ -28,10 +36,16 @@ import {
 interface DeveloperDossierModalProps {
   isOpen: boolean;
   state: InterviewState;
+  backups: DossierBackupRecord[];
+  isBackupBusy: boolean;
+  isCloudBackupEnabled: boolean;
   onClose: () => void;
   onFocusRequirement: (requirementId: string) => void;
   onUpdateBottle: (bottleId: string, patch: Partial<BottleProfile>) => void;
   onExpandBottleCopy: (bottle: BottleProfile) => Promise<void>;
+  onCreateBackupNow: () => Promise<void>;
+  onRestoreBackup: (backup: DossierBackupRecord) => Promise<void>;
+  onDeleteBackup: (backup: DossierBackupRecord) => Promise<void>;
   onResetDossier: () => void;
 }
 
@@ -55,13 +69,45 @@ function formatAnnotationKind(kind: string): string {
   }
 }
 
+function formatBackupTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return iso;
+  return date.toLocaleString('nl-NL', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function formatBackupTimeOnly(iso: string): string {
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return '';
+  return date.toLocaleTimeString('nl-NL', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function formatBackupReason(reason: DossierBackupRecord['reason']): string {
+  if (reason === 'manual') return 'Handmatig';
+  if (reason === 'pre_restore') return 'Voor herstel';
+  return 'Auto (15 min)';
+}
+
 export function DeveloperDossierModal({
   isOpen,
   state,
+  backups,
+  isBackupBusy,
+  isCloudBackupEnabled,
   onClose,
   onFocusRequirement,
   onUpdateBottle,
   onExpandBottleCopy,
+  onCreateBackupNow,
+  onRestoreBackup,
+  onDeleteBackup,
   onResetDossier,
 }: DeveloperDossierModalProps) {
   const [activeTab, setActiveTab] = useState<DossierTab>('bottles');
@@ -70,6 +116,8 @@ export function DeveloperDossierModal({
   );
   const [copiedMarkdown, setCopiedMarkdown] = useState(false);
   const [confirmingReset, setConfirmingReset] = useState(false);
+  const [confirmingRestoreId, setConfirmingRestoreId] = useState<string | null>(null);
+  const [restoredNotice, setRestoredNotice] = useState<string | null>(null);
   const [expandingBottleId, setExpandingBottleId] = useState<string | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
@@ -123,6 +171,46 @@ export function DeveloperDossierModal({
     link.download = 'a-bears-batch-productdossier.json';
     link.click();
     URL.revokeObjectURL(url);
+  }
+
+  function handleDownloadBackupJson(backup: DossierBackupRecord) {
+    const payload = {
+      backupId: backup.id,
+      createdAt: backup.createdAt,
+      reason: backup.reason,
+      summary: backup.summary,
+      snapshot: backup.snapshot,
+      developerExport: backup.jsonExport,
+      markdownExport: backup.markdownExport,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = buildBackupDownloadFilename(backup.createdAt, 'json');
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function handleDownloadBackupMarkdown(backup: DossierBackupRecord) {
+    const blob = new Blob([backup.markdownExport], {
+      type: 'text/markdown;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = buildBackupDownloadFilename(backup.createdAt, 'md');
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleConfirmRestore(backup: DossierBackupRecord) {
+    await onRestoreBackup(backup);
+    setConfirmingRestoreId(null);
+    setRestoredNotice(`Backup van ${formatBackupTimestamp(backup.createdAt)} hersteld.`);
+    window.setTimeout(() => setRestoredNotice(null), 4000);
   }
 
   async function handleGenerateCopy(bottle: BottleProfile) {
@@ -1110,6 +1198,162 @@ export function DeveloperDossierModal({
                   </div>
                 )}
               </div>
+
+              {/* Automatic 15-Minute Backup Archive */}
+              <section
+                aria-label="Automatische backups"
+                className="rounded-xl border border-stone-200 bg-white p-4 space-y-3"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="flex items-center gap-1.5 text-xs font-semibold text-stone-950">
+                      <History className="h-3.5 w-3.5 text-amber-800" aria-hidden="true" />
+                      Automatische backups (elke 15 min)
+                    </h3>
+                    <p className="mt-1 text-[11px] leading-relaxed text-stone-500">
+                      Bewaard elke 15 minuten: volledig transcript, gegevens, Flesprofielen (8), Verhaallijnen &amp; Notities, Logistiek &amp; Webshop, Onderwerpen (14) en Export.
+                    </p>
+                    <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-stone-600 tabular-nums">
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="h-3 w-3 text-stone-400" aria-hidden="true" />
+                        {backups[0]
+                          ? `Laatste: ${formatBackupTimestamp(backups[0].createdAt)}`
+                          : 'Eerste backup wordt aangemaakt'}
+                      </span>
+                      <span aria-hidden="true" className="text-stone-300">
+                        ·
+                      </span>
+                      <span>
+                        Volgende rond {formatBackupTimeOnly(getNextBackupIso(backups[0]?.createdAt))}
+                      </span>
+                      <span aria-hidden="true" className="text-stone-300">
+                        ·
+                      </span>
+                      <span>
+                        {isCloudBackupEnabled ? 'Cloud & lokaal' : 'Lokaal in browser'}
+                      </span>
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isBackupBusy}
+                    onClick={() => void onCreateBackupNow()}
+                    className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-stone-300 bg-[#FAF9F6] px-3 py-1.5 text-xs font-semibold text-stone-900 transition-colors hover:border-amber-800 hover:bg-white disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <History className="h-3.5 w-3.5 text-amber-800" aria-hidden="true" />
+                    {isBackupBusy ? 'Backup maken...' : 'Nu backup maken'}
+                  </button>
+                </div>
+
+                {restoredNotice && (
+                  <p
+                    role="status"
+                    className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-medium text-emerald-900"
+                  >
+                    {restoredNotice}
+                  </p>
+                )}
+
+                {backups.length === 0 ? (
+                  <p className="border-t border-stone-100 pt-3 text-xs text-stone-500">
+                    Nog geen backups opgeslagen. Klik op &ldquo;Nu backup maken&rdquo; of wacht op de automatische cyclus van 15 minuten.
+                  </p>
+                ) : (
+                  <div className="max-h-56 overflow-y-auto divide-y divide-stone-100 border-t border-stone-100">
+                    {backups.map((backup) => {
+                      const isConfirmingRestore = confirmingRestoreId === backup.id;
+                      return (
+                        <div
+                          key={backup.id}
+                          className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono font-semibold text-stone-900 tabular-nums">
+                                {formatBackupTimestamp(backup.createdAt)}
+                              </span>
+                              <span aria-hidden="true" className="text-stone-300">
+                                ·
+                              </span>
+                              <span className="text-[11px] font-medium text-amber-900">
+                                {formatBackupReason(backup.reason)}
+                              </span>
+                              <span aria-hidden="true" className="text-stone-300">
+                                ·
+                              </span>
+                              <span className="text-[11px] text-stone-500">
+                                {backup.source === 'cloud' ? 'Cloud' : 'Lokaal'}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-stone-500 tabular-nums">
+                              {backup.summary.transcriptCount} berichten ·{' '}
+                              {backup.summary.filledBottleFields}/{backup.summary.totalBottleFields} flesvelden ({backup.summary.bottlesCount} flessen) ·{' '}
+                              {backup.summary.completedRequirements}/{backup.summary.totalRequirements} onderwerpen ·{' '}
+                              {backup.summary.storylinesCount} verhaallijnen ·{' '}
+                              {backup.summary.annotationsCount} notities
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadBackupJson(backup)}
+                              className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-[#FAF9F6] px-2 py-1 text-[11px] font-medium text-stone-700 hover:border-stone-400 hover:text-stone-950 whitespace-nowrap cursor-pointer"
+                            >
+                              <Download className="h-3 w-3" aria-hidden="true" />
+                              JSON
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadBackupMarkdown(backup)}
+                              className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-[#FAF9F6] px-2 py-1 text-[11px] font-medium text-stone-700 hover:border-stone-400 hover:text-stone-950 whitespace-nowrap cursor-pointer"
+                            >
+                              <Download className="h-3 w-3" aria-hidden="true" />
+                              .md
+                            </button>
+                            {isConfirmingRestore ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleConfirmRestore(backup)}
+                                  className="rounded-md bg-amber-800 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-900 whitespace-nowrap cursor-pointer"
+                                >
+                                  Bevestig herstel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmingRestoreId(null)}
+                                  className="rounded-md border border-stone-200 bg-white px-2 py-1 text-[11px] font-medium text-stone-600 hover:text-stone-950 whitespace-nowrap cursor-pointer"
+                                >
+                                  Annuleer
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmingRestoreId(backup.id)}
+                                className="inline-flex items-center gap-1 rounded-md border border-stone-200 bg-white px-2 py-1 text-[11px] font-medium text-stone-700 hover:border-amber-700 hover:text-amber-900 whitespace-nowrap cursor-pointer"
+                              >
+                                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                                Herstel
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              aria-label={`Verwijder backup van ${formatBackupTimestamp(backup.createdAt)}`}
+                              onClick={() => void onDeleteBackup(backup)}
+                              className="inline-flex items-center rounded-md p-1 text-stone-400 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
 
               <div className="rounded-xl border border-stone-200 bg-white p-4">
                 <h3 className="text-xs font-semibold text-stone-900">
