@@ -1,9 +1,31 @@
 import type { NextFunction, Request, Response } from 'express';
-import type { DecodedIdToken } from 'firebase-admin/auth';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
+
+// Firebase ID-token verificatie zonder firebase-admin (dat crasht op Vercel via jwks-rsa → jose ESM).
+const PROJECT_ID = firebaseConfig.projectId;
+const FIREBASE_JWKS = createRemoteJWKSet(
+  new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')
+);
+
+export interface FirebaseUser {
+  uid: string;
+  email?: string;
+  [claim: string]: unknown;
+}
 
 export interface AuthRequest extends Request {
-  user?: DecodedIdToken;
+  user?: FirebaseUser;
+}
+
+export async function verifyFirebaseIdToken(token: string): Promise<FirebaseUser> {
+  const { payload } = await jwtVerify(token, FIREBASE_JWKS, {
+    issuer: `https://securetoken.google.com/${PROJECT_ID}`,
+    audience: PROJECT_ID,
+    algorithms: ['RS256'],
+  });
+  if (!payload.sub) throw new Error('Token mist subject (uid).');
+  return { ...payload, uid: payload.sub, email: payload.email as string | undefined };
 }
 
 export const requireAuth = async (
@@ -19,8 +41,7 @@ export const requireAuth = async (
 
   const token = authHeader.split('Bearer ')[1];
   try {
-    const decodedToken = await adminAuth.verifyIdToken(token);
-    req.user = decodedToken;
+    req.user = await verifyFirebaseIdToken(token);
     next();
   } catch (error) {
     console.error('Error verifying Firebase ID token:', error);
