@@ -3,13 +3,13 @@ import type {
   DossierBackupRecord,
   DossierBackupSummary,
   InterviewState,
-} from '../types/interview';
+} from '../types/interview.ts';
 import {
   buildDeveloperJsonExport,
   buildMarkdownBrief,
   computeOverallBottleIntake,
   computeProgressMetrics,
-} from './dossierEngine';
+} from './dossierEngine.ts';
 
 export const BACKUP_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
 export const BACKUP_STORAGE_KEY = 'bears_batch_backups_v1';

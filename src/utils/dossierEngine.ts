@@ -15,9 +15,9 @@ import {
   VoiceName,
   VoiceSettings,
   VoiceToneStyle,
-} from '../types/interview';
+} from '../types/interview.ts';
 
-import type { ElevenLabsVoiceOption } from '../types/interview';
+import type { ElevenLabsVoiceOption } from '../types/interview.ts';
 
 export type VoiceOptionMeta = ElevenLabsVoiceOption;
 
