@@ -379,7 +379,7 @@ test('voice customization helpers lock voice solely to XO2g9B43jNBCNx5vBRiZ (D.A
   assert.equal(clampSpeakingSpeed(0.5), 0.7);
   assert.equal(clampSpeakingSpeed(1.5), 1.2);
   assert.equal(clampSpeakingSpeed(1.05), 1.05);
-  assert.equal(clampSpeakingSpeed(Number.NaN), 1);
+  assert.equal(clampSpeakingSpeed(Number.NaN), 0.86);
 
   const normalized = normalizeVoiceSettings({
     voiceId: 'DYfqtQfWhbc1Z0SLiCWw',
@@ -401,8 +401,8 @@ test('voice customization helpers lock voice solely to XO2g9B43jNBCNx5vBRiZ (D.A
   });
 
   const directive = buildVoiceDeliveryDirective(normalized);
-  assert.match(directive, /D\.A\.V\.E\. · Direct & kritisch/);
-  assert.match(directive, /Spreek iets rustiger/);
+  assert.match(directive, /D\.A\.V\.E\. · Serieus & zwaar/);
+  assert.match(directive, /Spreek rustig/);
   assert.match(directive, /Korte vragen, weinig intro\./);
 
   const defaults = normalizeVoiceSettings(null);

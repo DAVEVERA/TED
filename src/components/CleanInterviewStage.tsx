@@ -28,6 +28,24 @@ import {
   VOICE_TONE_PRESETS,
 } from '../utils/dossierEngine';
 import {
+  BEAR_EXPRESSIONS,
+  BEAR_EXPRESSION_BY_ID,
+  DEFAULT_BEAR_EXPRESSION_ID,
+  computeNextBearFrame,
+  detectBearTone,
+  getBearSequenceForState,
+  resolveBearAgentState,
+  type BearAgentState,
+  type BearExpressionId,
+  type BearExpressionOption,
+  type BearToneCategory,
+} from '../utils/bearExpressions';
+import {
+  attachDeepVoiceFilterToElement,
+  attachDeepVoiceFilterToElevenLabsOutput,
+  type DeepVoiceFilterHandle,
+} from '../utils/deepVoiceFilter';
+import {
   SpeakingBubbleWave,
   SpeakingOrb,
   SpeakingPresenceState,
@@ -66,6 +84,167 @@ interface ElevenLabsSessionResponse {
 
 function buildVoiceSignature(v: VoiceSettings): string {
   return `${v.voiceId}|${v.toneStyle}|${v.speakingSpeed.toFixed(2)}|${v.stability.toFixed(2)}|${v.customPrompt}`;
+}
+
+export interface BearAnimationSequenceState {
+  agentState: BearAgentState;
+  activeExpression: BearExpressionOption<BearExpressionId>;
+  previousExpression: BearExpressionOption<BearExpressionId>;
+  tone: BearToneCategory;
+  sequence: readonly BearExpressionId[];
+  frameIndex: number;
+}
+
+export function useBearAnimationSequence(params: {
+  presence: SpeakingPresenceState;
+  agentLevel: number;
+  micLevel: number;
+  utteranceText?: string;
+  toneStyle?: string;
+}): BearAnimationSequenceState {
+  const { presence, agentLevel, micLevel, utteranceText, toneStyle } = params;
+  const agentState = resolveBearAgentState(presence);
+  const tone = detectBearTone(utteranceText, toneStyle);
+  const sequence = useMemo(
+    () => getBearSequenceForState({ presence, tone, agentLevel }),
+    [presence, tone, agentLevel]
+  );
+
+  const [frameState, setFrameState] = useState<{
+    currentId: BearExpressionId;
+    previousId: BearExpressionId;
+    frameIndex: number;
+  }>({
+    currentId: DEFAULT_BEAR_EXPRESSION_ID,
+    previousId: DEFAULT_BEAR_EXPRESSION_ID,
+    frameIndex: 0,
+  });
+
+  const liveRef = useRef({ presence, agentLevel, micLevel, tone });
+  liveRef.current = { presence, agentLevel, micLevel, tone };
+
+  const currentIdRef = useRef<BearExpressionId>(frameState.currentId);
+  currentIdRef.current = frameState.currentId;
+
+  const stepRef = useRef(0);
+  const preloadedRef = useRef<Set<string>>(new Set());
+
+  const warmSrc = useCallback((src: string) => {
+    if (preloadedRef.current.has(src)) return;
+    preloadedRef.current.add(src);
+    const img = new Image();
+    img.src = src;
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let timerId: number | null = null;
+    let index = 0;
+
+    const preloadBatch = () => {
+      if (cancelled || index >= BEAR_EXPRESSIONS.length) return;
+      const end = Math.min(index + 8, BEAR_EXPRESSIONS.length);
+      for (let i = index; i < end; i++) {
+        warmSrc(BEAR_EXPRESSIONS[i].src);
+      }
+      index = end;
+      if (index < BEAR_EXPRESSIONS.length) {
+        timerId = window.setTimeout(preloadBatch, 80);
+      }
+    };
+
+    preloadBatch();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [warmSrc]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let rafId: number | null = null;
+    let lastSwitchAt = performance.now();
+    let targetDelayMs = 0;
+
+    const warmLookahead = (baseStep: number, fromId: BearExpressionId) => {
+      const snapshot = liveRef.current;
+      let prev = fromId;
+      for (let offset = 1; offset <= 3; offset++) {
+        const probe = computeNextBearFrame({
+          presence: snapshot.presence,
+          agentLevel: snapshot.agentLevel,
+          micLevel: snapshot.micLevel,
+          tone: snapshot.tone,
+          step: baseStep + offset,
+          previousId: prev,
+        });
+        warmSrc(BEAR_EXPRESSION_BY_ID[probe.expressionId].src);
+        prev = probe.expressionId;
+      }
+    };
+
+    const advance = (now: number) => {
+      const snapshot = liveRef.current;
+      stepRef.current += 1;
+      const next = computeNextBearFrame({
+        presence: snapshot.presence,
+        agentLevel: snapshot.agentLevel,
+        micLevel: snapshot.micLevel,
+        tone: snapshot.tone,
+        step: stepRef.current,
+        previousId: currentIdRef.current,
+      });
+      const prevId = currentIdRef.current;
+      currentIdRef.current = next.expressionId;
+      setFrameState({
+        currentId: next.expressionId,
+        previousId: prevId,
+        frameIndex: stepRef.current,
+      });
+      warmLookahead(stepRef.current, next.expressionId);
+      lastSwitchAt = now;
+      targetDelayMs = next.delayMs;
+    };
+
+    if (presence !== 'idle') {
+      advance(lastSwitchAt);
+    } else {
+      const initialProbe = computeNextBearFrame({
+        presence: liveRef.current.presence,
+        agentLevel: liveRef.current.agentLevel,
+        micLevel: liveRef.current.micLevel,
+        tone: liveRef.current.tone,
+        step: stepRef.current + 1,
+        previousId: currentIdRef.current,
+      });
+      warmLookahead(stepRef.current, currentIdRef.current);
+      targetDelayMs = initialProbe.delayMs;
+    }
+
+    const tick = (now: number) => {
+      if (cancelled) return;
+      if (now - lastSwitchAt >= targetDelayMs) {
+        advance(now);
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+
+    return () => {
+      cancelled = true;
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [presence, tone, warmSrc]);
+
+  return {
+    agentState,
+    activeExpression: BEAR_EXPRESSION_BY_ID[frameState.currentId],
+    previousExpression: BEAR_EXPRESSION_BY_ID[frameState.previousId],
+    tone,
+    sequence,
+    frameIndex: frameState.frameIndex,
+  };
 }
 
 export function CleanInterviewStage(props: CleanInterviewStageProps) {
@@ -108,6 +287,7 @@ function CleanInterviewStageInner({
   const [restoreLiveCaption, setRestoreLiveCaption] = useState('');
 
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewFilterRef = useRef<DeepVoiceFilterHandle | null>(null);
   const isEditingTranscriptRef = useRef(false);
   const stateRef = useRef(state);
   const voiceSettingsRef = useRef(voiceSettings);
@@ -125,7 +305,10 @@ function CleanInterviewStageInner({
   useEffect(() => {
     voiceSettingsRef.current = voiceSettings;
     if (previewAudioRef.current) {
-      previewAudioRef.current.playbackRate = voiceSettings.speakingSpeed;
+      previewAudioRef.current.playbackRate = Math.max(
+        0.78,
+        Math.min(0.96, voiceSettings.speakingSpeed * 0.94)
+      );
     }
   }, [voiceSettings]);
 
@@ -338,6 +521,19 @@ function CleanInterviewStageInner({
     return () => window.cancelAnimationFrame(rafId);
   }, [voiceStatus, isMuted, isEditingTranscript, conversation]);
 
+  useEffect(() => {
+    if (voiceStatus !== 'connecting' && voiceStatus !== 'live') return;
+    const handle = attachDeepVoiceFilterToElevenLabsOutput();
+    return () => handle.dispose();
+  }, [voiceStatus]);
+
+  useEffect(() => {
+    return () => {
+      previewFilterRef.current?.dispose();
+      previewFilterRef.current = null;
+    };
+  }, []);
+
   // Scroll transcript panel smoothly
   useEffect(() => {
     if (!isTranscriptOpen) return;
@@ -397,6 +593,8 @@ function CleanInterviewStageInner({
     if (previewAudioRef.current) {
       previewAudioRef.current.pause();
       previewAudioRef.current = null;
+      previewFilterRef.current?.dispose();
+      previewFilterRef.current = null;
       setPreviewingVoiceId(null);
     }
 
@@ -565,6 +763,8 @@ function CleanInterviewStageInner({
     if (previewAudioRef.current) {
       previewAudioRef.current.pause();
       previewAudioRef.current = null;
+      previewFilterRef.current?.dispose();
+      previewFilterRef.current = null;
       if (previewingVoiceId === targetVoiceId) {
         setPreviewingVoiceId(null);
         return;
@@ -596,13 +796,23 @@ function CleanInterviewStageInner({
         `data:${data.mimeType ?? 'audio/mpeg'};base64,${data.audioBase64}`
       );
       previewAudioRef.current = audio;
+      previewFilterRef.current?.dispose();
+      previewFilterRef.current = attachDeepVoiceFilterToElement(audio);
+      audio.playbackRate = Math.max(
+        0.78,
+        Math.min(0.96, voiceSettings.speakingSpeed * 0.94)
+      );
       audio.onended = () => {
         if (previewAudioRef.current === audio) {
           previewAudioRef.current = null;
         }
+        previewFilterRef.current?.dispose();
+        previewFilterRef.current = null;
         setPreviewingVoiceId(null);
       };
       audio.onerror = () => {
+        previewFilterRef.current?.dispose();
+        previewFilterRef.current = null;
         setPreviewingVoiceId(null);
         setPreviewError('Browser kon het stemvoorbeeld niet afspelen.');
       };
@@ -664,9 +874,16 @@ function CleanInterviewStageInner({
         ? liveInputCaption || latestUserTarget?.text || ''
         : [...dialogueTurns].reverse().find((t) => t.role === 'agent')?.text || '';
 
+  const bearAnimation = useBearAnimationSequence({
+    presence,
+    agentLevel,
+    micLevel,
+    utteranceText: activeUtteranceText,
+    toneStyle: voiceSettings.toneStyle,
+  });
+
   return (
     <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-4 sm:px-6 py-8 sm:py-12">
-      {/* Subtle Current Topic Only */}
       <section aria-label="Huidig onderwerp" className="mb-8 text-center">
         <p className="text-xs font-medium text-stone-500">Huidig onderwerp</p>
         <h1 className="mt-1.5 font-editorial text-3xl sm:text-4xl font-semibold text-stone-950 leading-tight text-balance">
@@ -674,7 +891,6 @@ function CleanInterviewStageInner({
         </h1>
       </section>
 
-      {/* Voice-First Conversational Centerpiece */}
       <section
         aria-label="Spraakgesprek"
         className={`rounded-2xl border bg-white px-6 py-10 sm:py-12 transition-colors duration-200 ${
@@ -686,8 +902,10 @@ function CleanInterviewStageInner({
             presence={presence}
             agentLevel={agentLevel}
             micLevel={micLevel}
-            utteranceText={activeUtteranceText}
-            toneStyle={voiceSettings.toneStyle}
+            expression={bearAnimation.activeExpression}
+            previousExpression={bearAnimation.previousExpression}
+            agentState={bearAnimation.agentState}
+            tone={bearAnimation.tone}
           />
 
           <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
@@ -943,15 +1161,15 @@ function CleanInterviewStageInner({
                     <span className="font-mono text-xs font-medium text-stone-800 tabular-nums">
                       {voiceSettings.speakingSpeed.toFixed(2)}×
                     </span>
-                    {voiceSettings.speakingSpeed !== 1 && (
+                    {voiceSettings.speakingSpeed !== 0.86 && (
                       <button
                         type="button"
-                        onClick={() => onUpdateVoiceSettings({ speakingSpeed: 1 })}
-                        aria-label="Herstel spreektempo naar 1.00×"
+                        onClick={() => onUpdateVoiceSettings({ speakingSpeed: 0.86 })}
+                        aria-label="Herstel spreektempo naar 0.86×"
                         className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-900 hover:underline cursor-pointer"
                       >
                         <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                        1.0×
+                        0.86×
                       </button>
                     )}
                   </div>
@@ -961,7 +1179,7 @@ function CleanInterviewStageInner({
                   type="range"
                   min={0.7}
                   max={1.2}
-                  step={0.05}
+                  step={0.02}
                   value={voiceSettings.speakingSpeed}
                   onChange={(e) =>
                     onUpdateVoiceSettings({ speakingSpeed: Number(e.target.value) })
@@ -970,7 +1188,7 @@ function CleanInterviewStageInner({
                 />
                 <div className="mt-1 flex justify-between text-[11px] text-stone-500 tabular-nums">
                   <span>Rustiger (0.70×)</span>
-                  <span>Normaal</span>
+                  <span>Diep (0.86×)</span>
                   <span>Vlotter (1.20×)</span>
                 </div>
               </div>
@@ -991,8 +1209,8 @@ function CleanInterviewStageInner({
                   id="voice-stability-slider"
                   type="range"
                   min={0.2}
-                  max={0.9}
-                  step={0.05}
+                  max={0.95}
+                  step={0.01}
                   value={voiceSettings.stability}
                   onChange={(e) =>
                     onUpdateVoiceSettings({ stability: Number(e.target.value) })

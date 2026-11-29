@@ -42,7 +42,7 @@ import {
 } from './utils/dossierEngine';
 
 const STORAGE_KEY = 'bears_batch_studio_v1';
-const VOICE_STORAGE_KEY = 'bears_batch_voice_v1';
+const VOICE_STORAGE_KEY = 'bears_batch_voice_v2';
 
 function loadSavedVoiceSettings(): VoiceSettings {
   try {

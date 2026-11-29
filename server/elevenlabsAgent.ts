@@ -33,6 +33,7 @@ export const ELEVENLABS_ASR_KEYWORDS: string[] = [
 
 export const FALLBACK_WORKING_DAVE_VOICE_ID = 'svbwrxqlv89QWnaAW0fU';
 export const ELEVENLABS_DEFAULT_TTS_MODEL: ElevenLabs.TtsConversationalModel = 'eleven_v4';
+const AGENT_CONFIG_VERSION = 'v2-serious-deep';
 
 let cachedAgentId: string | null = null;
 let cachedAgentVoiceKey: string | null = null;
@@ -326,10 +327,10 @@ export function buildAgentFirstMessage(state: InterviewState): string {
     state.requirements[0];
 
   if (!activeReq || activeReq.id === 'req-brand-origin') {
-    return "Goedendag! Ik zie op alle acht flessen van A Bear's Batch 'Liquor handcrafted by De Beer' staan en negentien procent alcohol. Neem me eens mee naar het allereerste idee: wat miste je in bestaande likeuren toen je zelf aan de slag ging?";
+    return "Goedendag. Op alle acht flessen van A Bear's Batch staat Liquor handcrafted by De Beer, negentien procent alcohol. Laten we bij de kern beginnen: wat ontbrak er in bestaande likeuren waardoor je dit zelf bent gaan maken?";
   }
 
-  return `Goedendag! Laten we direct inhaken op ${activeReq.title}. Wat moet de bezoeker daar als eerste over voelen of weten voor de webshop?`;
+  return `Goedendag. We pakken direct ${activeReq.title} op. Wat moet daar concreet over vastliggen voor de webshop?`;
 }
 
 function buildAgentConfigPayload(
@@ -351,16 +352,17 @@ function buildAgentConfigPayload(
         prompt: {
           prompt: defaultPrompt,
           llm: 'gemini-3.5-flash',
-          temperature: 0.65,
+          temperature: 0.35,
           tools: ELEVENLABS_CLIENT_TOOLS,
         },
       },
       tts: {
         voiceId,
         modelId,
-        stability: 0.5,
-        similarityBoost: 0.75,
-        speed: 1.0,
+        expressiveMode: false,
+        stability: 0.82,
+        similarityBoost: 0.88,
+        speed: 0.86,
       },
       asr: {
         quality: 'high',
@@ -502,7 +504,7 @@ export async function ensureBearsBatchElevenLabsAgent(
     typeof voiceOverride === 'string'
       ? { voiceId: voiceOverride, modelId: ELEVENLABS_DEFAULT_TTS_MODEL }
       : voiceOverride ?? (await resolveWorkingDaveVoice(client));
-  const voiceKey = `${resolved.voiceId}:${resolved.modelId}`;
+  const voiceKey = `${resolved.voiceId}:${resolved.modelId}:${AGENT_CONFIG_VERSION}`;
 
   const envId = process.env.ELEVENLABS_AGENT_ID?.trim();
   if (envId) {

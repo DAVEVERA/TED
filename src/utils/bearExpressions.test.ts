@@ -1,0 +1,118 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  BEAR_EXPRESSIONS,
+  DEFAULT_BEAR_EXPRESSION_ID,
+  computeNextBearFrame,
+  detectBearTone,
+  getBearSequenceForState,
+  resolveBearAgentState,
+  type BearExpressionId,
+  type BearToneCategory,
+  type SpeakingPresenceState,
+} from './bearExpressions.ts';
+
+test('only the 119 unique compressed WebP bear expression assets exist on disk', () => {
+  assert.equal(BEAR_EXPRESSIONS.length, 119);
+
+  const assetDir = path.join(process.cwd(), 'public', 'assets', 'aistudio');
+  const files = fs.readdirSync(assetDir);
+  const legacyBearFiles = files.filter(
+    (f) => f.startsWith('Beer_') || f.startsWith('Gemini_Generated_Image') || f.startsWith('BEER')
+  );
+  assert.deepEqual(legacyBearFiles, []);
+
+  for (const expr of BEAR_EXPRESSIONS) {
+    assert.ok(expr.src.startsWith('/assets/aistudio/'));
+    assert.ok(expr.src.endsWith('.webp'), `Expected compressed .webp: ${expr.src}`);
+    const diskPath = path.join(process.cwd(), 'public', expr.src);
+    assert.ok(fs.existsSync(diskPath), `Missing bear asset on disk: ${diskPath}`);
+    const size = fs.statSync(diskPath).size;
+    assert.ok(size < 60_000, `Expected compressed WebP < 60KB, got ${size} for ${expr.src}`);
+  }
+});
+
+test('resolveBearAgentState and getBearSequenceForState map speaking, thinking, and listening to distinct asset sequences', () => {
+  assert.equal(resolveBearAgentState('speaking'), 'speaking');
+  assert.equal(resolveBearAgentState('thinking'), 'thinking');
+  assert.equal(resolveBearAgentState('responding'), 'thinking');
+  assert.equal(resolveBearAgentState('connecting'), 'thinking');
+  assert.equal(resolveBearAgentState('listening'), 'listening');
+  assert.equal(resolveBearAgentState('muted'), 'listening');
+  assert.equal(resolveBearAgentState('idle'), 'listening');
+
+  const speakingSeq = getBearSequenceForState({ presence: 'speaking', tone: 'warm', agentLevel: 0.35 });
+  const thinkingSeq = getBearSequenceForState({ presence: 'thinking', tone: 'warm', agentLevel: 0 });
+  const listeningSeq = getBearSequenceForState({ presence: 'listening', tone: 'warm', agentLevel: 0 });
+
+  assert.ok(speakingSeq.length > 0);
+  assert.ok(thinkingSeq.length > 0);
+  assert.ok(listeningSeq.length > 0);
+  assert.notDeepEqual(speakingSeq, thinkingSeq);
+  assert.notDeepEqual(thinkingSeq, listeningSeq);
+});
+
+test('every bear expression is reachable from computeNextBearFrame across states and tones', () => {
+  const seen = new Set<BearExpressionId>();
+  const tones: BearToneCategory[] = ['warm', 'excited', 'questioning', 'firm', 'calm'];
+  const presences: SpeakingPresenceState[] = ['speaking', 'listening', 'thinking', 'muted', 'idle'];
+
+  for (const presence of presences) {
+    for (const tone of tones) {
+      for (const agentLevel of [0.02, 0.18, 0.45]) {
+        let prev: BearExpressionId = DEFAULT_BEAR_EXPRESSION_ID;
+        for (let step = 0; step < 30; step++) {
+          const next = computeNextBearFrame({
+            presence,
+            agentLevel,
+            micLevel: 0.2,
+            tone,
+            step,
+            previousId: prev,
+          });
+          seen.add(next.expressionId);
+          prev = next.expressionId;
+        }
+      }
+    }
+  }
+
+  const missing = BEAR_EXPRESSIONS.map((e) => e.id).filter((id) => !seen.has(id));
+  assert.deepEqual(missing, [], `Unreachable bear expressions: ${missing.join(', ')}`);
+});
+
+test('detectBearTone and computeNextBearFrame dynamically rotate expressions and vary speed by tone and audio energy', () => {
+  assert.equal(detectBearTone('Wat bedoel je precies?'), 'questioning');
+  assert.equal(detectBearTone('Geweldig resultaat!'), 'excited');
+  assert.equal(detectBearTone('Let op, dit is een groot risico.'), 'firm');
+  assert.equal(detectBearTone('Even rustig ademhalen.'), 'calm');
+
+  const fastSpeaking = computeNextBearFrame({
+    presence: 'speaking',
+    agentLevel: 0.45,
+    micLevel: 0,
+    tone: 'excited',
+    step: 1,
+    previousId: DEFAULT_BEAR_EXPRESSION_ID,
+  });
+  const calmIdle = computeNextBearFrame({
+    presence: 'idle',
+    agentLevel: 0,
+    micLevel: 0,
+    tone: 'calm',
+    step: 1,
+    previousId: DEFAULT_BEAR_EXPRESSION_ID,
+  });
+
+  assert.notEqual(fastSpeaking.expressionId, DEFAULT_BEAR_EXPRESSION_ID);
+  assert.ok(
+    fastSpeaking.delayMs < 180,
+    `Expected fast speaking delay < 180ms, got ${fastSpeaking.delayMs}`
+  );
+  assert.ok(
+    calmIdle.delayMs > 2000,
+    `Expected calm idle delay > 2000ms, got ${calmIdle.delayMs}`
+  );
+});

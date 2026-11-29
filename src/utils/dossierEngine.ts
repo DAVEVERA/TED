@@ -28,11 +28,11 @@ export const VOICE_OPTIONS: VoiceOptionMeta[] = [
   {
     id: LOCKED_ELEVENLABS_VOICE_ID,
     label: LOCKED_ELEVENLABS_VOICE_NAME,
-    character: 'Direct, kritisch & scherp (NL)',
+    character: 'Serieus, diep & zakelijk (NL)',
     language: 'nl',
     category: 'professional',
     sampleLine:
-      "Hoi, ik ben D.A.V.E. Op alle acht flessen staat Liquor handcrafted by De Beer — vertel, wat maakt jouw batch anders dan de rest?",
+      "Goedendag. Ik ben D.A.V.E. Op alle acht flessen staat Liquor handcrafted by De Beer. Vertel rustig wat jouw batch onderscheidt van de rest.",
   },
 ];
 
@@ -48,54 +48,54 @@ export interface VoiceTonePresetMeta {
 
 export const VOICE_TONE_PRESETS: VoiceTonePresetMeta[] = [
   {
-    id: 'warm_sharp',
-    label: 'Warm & scherp',
-    hint: 'Natuurlijke sparringpartner aan tafel',
-    ttsStyle: 'Warm, articulate, curious Dutch interviewer',
-    defaultStability: 0.5,
-    defaultSimilarityBoost: 0.75,
+    id: 'direct_critical',
+    label: 'Serieus & zwaar',
+    hint: 'Nuchter, diep en zonder enthousiasme',
+    ttsStyle: 'Deep, heavy, serious, dry Dutch baritone voice with zero enthusiasm',
+    defaultStability: 0.82,
+    defaultSimilarityBoost: 0.88,
     promptDirective:
-      'Spreek warm, menselijk en scherp geïnteresseerd, alsof je samen aan tafel zit te sparren.',
+      'Spreek serieus, nuchter, droog en zonder enthousiasme. Gebruik nooit uitroeptekens, lofprijzingen of opgewekte uitroepen. Formuleer kort, stellig en rustig met lage, zware intonatie.',
   },
   {
     id: 'calm_deep',
     label: 'Kalm & verdiepend',
-    hint: 'Rustig tempo, reflectieve doorvraag',
-    ttsStyle: 'Calm, unhurried, thoughtful, warm low-key voice',
-    defaultStability: 0.65,
-    defaultSimilarityBoost: 0.72,
+    hint: 'Laag tempo, ingetogen en bedachtzaam',
+    ttsStyle: 'Slow, deep, heavy, restrained thoughtful Dutch voice',
+    defaultStability: 0.84,
+    defaultSimilarityBoost: 0.86,
     promptDirective:
-      'Houd een kalm, onthaast tempo aan met korte adempauzes en stel rustige, diepgravende vervolgvragen.',
+      'Houd een traag, zwaar en ingetogen tempo aan met duidelijke pauzes. Blijf serieus en vlak, zonder opgewonden toon.',
+  },
+  {
+    id: 'warm_sharp',
+    label: 'Zakelijk & scherp',
+    hint: 'Beheerst, analytisch en direct',
+    ttsStyle: 'Composed, deep, serious analytical Dutch interviewer',
+    defaultStability: 0.72,
+    defaultSimilarityBoost: 0.82,
+    promptDirective:
+      'Blijf beheerst, zakelijk en analytisch aan tafel zonder enthousiast of uitbundig te worden.',
   },
   {
     id: 'energetic_fast',
-    label: 'Energiek & vlot',
-    hint: 'Enthousiast, vlot schakelend',
-    ttsStyle: 'Upbeat, lively, engaged conversational tone',
-    defaultStability: 0.35,
-    defaultSimilarityBoost: 0.8,
+    label: 'Vlot & bondig',
+    hint: 'Strak tempo, to the point',
+    ttsStyle: 'Tight, crisp, matter-of-fact conversational tone',
+    defaultStability: 0.65,
+    defaultSimilarityBoost: 0.82,
     promptDirective:
-      'Spreek vlot, levendig en energiek, schakel snel door op details en houd vaart in het gesprek.',
-  },
-  {
-    id: 'direct_critical',
-    label: 'Direct & kritisch',
-    hint: 'No-nonsense, daagt direct uit',
-    ttsStyle: 'Crisp, direct, no-nonsense editorial voice',
-    defaultStability: 0.55,
-    defaultSimilarityBoost: 0.75,
-    promptDirective:
-      'Wees extra direct, bondig en kritisch zonder omhaal: prik meteen door vage antwoorden heen.',
+      'Schakel vlot en zakelijk door op feiten zonder overdreven enthousiasme.',
   },
 ];
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   voiceId: LOCKED_ELEVENLABS_VOICE_ID,
   voiceName: LOCKED_ELEVENLABS_VOICE_NAME,
-  toneStyle: 'warm_sharp',
-  speakingSpeed: 1,
-  stability: 0.5,
-  similarityBoost: 0.75,
+  toneStyle: 'direct_critical',
+  speakingSpeed: 0.86,
+  stability: 0.82,
+  similarityBoost: 0.88,
   customPrompt: '',
 };
 
@@ -117,21 +117,21 @@ export function resolveVoiceToneStyle(requested?: string): VoiceToneStyle {
   if (requested && valid.has(requested as VoiceToneStyle)) {
     return requested as VoiceToneStyle;
   }
-  return 'warm_sharp';
+  return 'direct_critical';
 }
 
 export function clampSpeakingSpeed(speed?: number): number {
-  if (typeof speed !== 'number' || !Number.isFinite(speed)) return 1;
+  if (typeof speed !== 'number' || !Number.isFinite(speed)) return 0.86;
   return Math.max(0.7, Math.min(1.2, Math.round(speed * 100) / 100));
 }
 
 export function clampVoiceStability(stability?: number): number {
-  if (typeof stability !== 'number' || !Number.isFinite(stability)) return 0.5;
-  return Math.max(0.2, Math.min(0.9, Math.round(stability * 100) / 100));
+  if (typeof stability !== 'number' || !Number.isFinite(stability)) return 0.82;
+  return Math.max(0.2, Math.min(0.95, Math.round(stability * 100) / 100));
 }
 
 export function clampSimilarityBoost(similarityBoost?: number): number {
-  if (typeof similarityBoost !== 'number' || !Number.isFinite(similarityBoost)) return 0.75;
+  if (typeof similarityBoost !== 'number' || !Number.isFinite(similarityBoost)) return 0.88;
   return Math.max(0.4, Math.min(0.95, Math.round(similarityBoost * 100) / 100));
 }
 
@@ -165,16 +165,17 @@ export function buildVoiceDeliveryDirective(settings?: Partial<VoiceSettings> | 
     VOICE_TONE_PRESETS.find((t) => t.id === normalized.toneStyle) ?? VOICE_TONE_PRESETS[0];
   const speedHint =
     normalized.speakingSpeed <= 0.9
-      ? 'Spreek iets rustiger en gearticuleerder dan gemiddeld.'
+      ? 'Spreek rustig, bedachtzaam en met gewicht op elke zin.'
       : normalized.speakingSpeed >= 1.1
-        ? 'Spreek lekker vlot en bondig door.'
-        : 'Houd een natuurlijk spreektempo aan.';
+        ? 'Spreek strak en bondig door zonder opgewekt te klinken.'
+        : 'Houd een kalm, beheerst spreektempo aan.';
   const custom = normalized.customPrompt.trim();
 
   return [
     `STEM & LEVERING (${normalized.voiceName} · ${preset.label}):`,
     `- ${preset.promptDirective}`,
     `- ${speedHint}`,
+    '- Blijf altijd serieus, laag in energie en nuchter. Gebruik geen uitroeptekens en geen enthousiaste tussenwerpsels.',
     custom ? `- Extra voorkeur van de spreker voor jouw stem & stijl: ${custom}` : null,
   ]
     .filter(Boolean)
