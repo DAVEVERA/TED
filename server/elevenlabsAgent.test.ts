@@ -5,7 +5,7 @@ import {
   isUnusableVoiceError,
   isUsableElevenLabsVoice,
   resolvePreferredTtsModel,
-} from './elevenlabsAgent';
+} from './elevenlabsAgent.ts';
 
 test('isUsableElevenLabsVoice filters out un-fine-tuned professional voice clones while keeping ready and premade voices', () => {
   // Unfinished professional clone (e.g. David XO2g9B43jNBCNx5vBRiZ)

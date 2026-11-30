@@ -1,5 +1,5 @@
-import { FunctionDeclaration, GoogleGenAI, Type } from '@google/genai';
-import type { InterviewState, VoiceSettings } from '../src/types/interview';
+import { type FunctionDeclaration, GoogleGenAI, Type } from '@google/genai';
+import type { InterviewState, VoiceSettings } from '../src/types/interview.ts';
 import { buildVoiceDeliveryDirective } from '../src/utils/dossierEngine.ts';
 
 export function createGeminiClient(): GoogleGenAI | null {

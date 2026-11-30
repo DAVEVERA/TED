@@ -3,11 +3,12 @@ export type SpeakingPresenceState =
   | 'thinking'
   | 'responding'
   | 'listening'
+  | 'saved'
   | 'muted'
   | 'connecting'
   | 'idle';
 
-export type BearAgentState = 'speaking' | 'thinking' | 'listening';
+export type BearAgentState = 'speaking' | 'thinking' | 'listening' | 'saved';
 
 export type BearToneCategory =
   | 'warm'
@@ -142,11 +143,17 @@ const BEAR_FRAMES = [
   ['bear_23_005', 'Vriendelijk'],
   ['bear_23_006', 'Rustig'],
   ['bear_frame_010', 'Juichend'],
+  ['bear_24_luisteren', 'Luisterend'],
+  ['bear_24_geinteresseerd', 'Geïnteresseerd'],
+  ['bear_24_denken', 'Denkend'],
+  ['bear_24_opgeslagen', 'Succesvol opgeslagen'],
+  ['bear_24_knipperen', 'Knipperend'],
+  ['bear_24_spreken_zacht', 'Zacht sprekend'],
 ] as const;
 
 export type BearExpressionId = (typeof BEAR_FRAMES)[number][0];
 
-export const DEFAULT_BEAR_EXPRESSION_ID: BearExpressionId = 'bear_20_001';
+export const DEFAULT_BEAR_EXPRESSION_ID: BearExpressionId = 'bear_24_luisteren';
 
 export const BEAR_EXPRESSIONS: readonly BearExpressionOption<BearExpressionId>[] =
   BEAR_FRAMES.map(([id, label]) => ({
@@ -205,9 +212,9 @@ const SPEAKING_POOLS: Record<
 > = {
   warm: {
     high: [
-      'bear_14_001', 'bear_15_004', 'bear_17_004', 'bear_17_015', 'bear_17_023',
-      'bear_18_004', 'bear_19_017', 'bear_20_007', 'bear_20_009', 'bear_15_005',
-      'bear_17_007', 'bear_17_018', 'bear_12_005',
+      'bear_12_005', 'bear_14_001', 'bear_15_004', 'bear_15_005', 'bear_17_004',
+      'bear_17_007', 'bear_17_015', 'bear_17_018', 'bear_17_023', 'bear_18_004',
+      'bear_19_017', 'bear_20_007', 'bear_20_009',
     ],
     mid: [
       'bear_12_003', 'bear_13_003', 'bear_14_005', 'bear_16_001', 'bear_17_001',
@@ -224,28 +231,28 @@ const SPEAKING_POOLS: Record<
   },
   excited: {
     high: [
-      'bear_frame_010', 'bear_13_004', 'bear_15_003', 'bear_17_008', 'bear_17_009',
-      'bear_17_010', 'bear_17_013', 'bear_17_020', 'bear_19_005', 'bear_19_007',
-      'bear_19_015', 'bear_19_019', 'bear_20_008', 'bear_20_016', 'bear_22_006',
-      'bear_23_004',
+      'bear_13_004', 'bear_15_003', 'bear_17_008', 'bear_17_009', 'bear_17_010',
+      'bear_17_013', 'bear_17_020', 'bear_19_005', 'bear_19_007', 'bear_19_015',
+      'bear_19_019', 'bear_20_008', 'bear_20_016', 'bear_22_006', 'bear_23_004',
+      'bear_frame_010',
     ],
     mid: [
-      'bear_12_005', 'bear_15_004', 'bear_16_005', 'bear_17_006', 'bear_19_009',
-      'bear_20_010', 'bear_22_003', 'bear_14_001', 'bear_17_004',
+      'bear_12_005', 'bear_14_001', 'bear_15_004', 'bear_16_005', 'bear_17_004',
+      'bear_17_006', 'bear_19_009', 'bear_20_010', 'bear_22_003',
     ],
     low: [
-      'bear_12_001', 'bear_15_001', 'bear_17_002', 'bear_20_001', 'bear_22_001',
-      'bear_20_003',
+      'bear_12_001', 'bear_15_001', 'bear_17_002', 'bear_20_001', 'bear_20_003',
+      'bear_22_001',
     ],
   },
   questioning: {
     high: [
-      'bear_19_016', 'bear_13_002', 'bear_14_002', 'bear_20_015', 'bear_22_002',
-      'bear_17_025', 'bear_16_002', 'bear_23_002',
+      'bear_13_002', 'bear_14_002', 'bear_16_002', 'bear_17_025', 'bear_19_016',
+      'bear_20_015', 'bear_22_002', 'bear_23_002',
     ],
     mid: [
-      'bear_12_002', 'bear_15_002', 'bear_17_005', 'bear_19_002', 'bear_19_004',
-      'bear_19_010', 'bear_20_004', 'bear_17_014',
+      'bear_12_002', 'bear_15_002', 'bear_17_005', 'bear_17_014', 'bear_19_002',
+      'bear_19_004', 'bear_19_010', 'bear_20_004',
     ],
     low: [
       'bear_17_028', 'bear_18_002', 'bear_19_014', 'bear_19_020', 'bear_20_006',
@@ -253,14 +260,31 @@ const SPEAKING_POOLS: Record<
   },
   firm: {
     high: [
-      'bear_13_004', 'bear_19_007', 'bear_19_013', 'bear_22_006', 'bear_frame_010',
-      'bear_19_021',
+      'bear_12_003', 'bear_13_003', 'bear_13_004', 'bear_14_001', 'bear_14_005',
+      'bear_15_005', 'bear_16_001', 'bear_17_001', 'bear_17_004', 'bear_17_007',
+      'bear_17_011', 'bear_17_015', 'bear_17_016', 'bear_17_017', 'bear_17_018',
+      'bear_17_023', 'bear_17_025', 'bear_18_003', 'bear_18_004', 'bear_19_003',
+      'bear_19_007', 'bear_19_011', 'bear_19_013', 'bear_19_017', 'bear_19_021',
+      'bear_20_002', 'bear_20_007', 'bear_20_009', 'bear_20_013', 'bear_20_014',
+      'bear_22_005', 'bear_22_006', 'bear_23_001', 'bear_23_003',
     ],
     mid: [
-      'bear_19_008', 'bear_19_012', 'bear_19_013', 'bear_19_021', 'bear_17_026',
+      'bear_12_004', 'bear_13_001', 'bear_13_002', 'bear_13_005', 'bear_14_002',
+      'bear_14_004', 'bear_15_001', 'bear_16_002', 'bear_16_003', 'bear_17_003',
+      'bear_17_012', 'bear_17_014', 'bear_17_024', 'bear_17_026', 'bear_18_001',
+      'bear_18_005', 'bear_19_001', 'bear_19_008', 'bear_19_012', 'bear_19_013',
+      'bear_19_016', 'bear_19_021', 'bear_19_023', 'bear_20_003', 'bear_20_005',
+      'bear_20_011', 'bear_20_015', 'bear_20_017', 'bear_22_002', 'bear_22_004',
+      'bear_23_005',
     ],
     low: [
-      'bear_13_006', 'bear_17_026', 'bear_19_018', 'bear_19_024', 'bear_15_006',
+      'bear_12_002', 'bear_12_006', 'bear_13_006', 'bear_14_006', 'bear_15_002',
+      'bear_15_006', 'bear_16_004', 'bear_16_006', 'bear_17_005', 'bear_17_019',
+      'bear_17_021', 'bear_17_022', 'bear_17_026', 'bear_17_027', 'bear_17_028',
+      'bear_18_002', 'bear_18_006', 'bear_19_002', 'bear_19_004', 'bear_19_006',
+      'bear_19_010', 'bear_19_014', 'bear_19_018', 'bear_19_020', 'bear_19_022',
+      'bear_19_024', 'bear_20_004', 'bear_20_006', 'bear_20_012', 'bear_20_018',
+      'bear_23_002', 'bear_23_006',
     ],
   },
   calm: {
@@ -281,47 +305,75 @@ const SPEAKING_POOLS: Record<
 
 const LISTENING_POOLS: Record<BearToneCategory, readonly BearExpressionId[]> = {
   warm: [
-    'bear_14_006', 'bear_16_004', 'bear_17_002', 'bear_17_021', 'bear_19_006',
-    'bear_19_020', 'bear_20_001', 'bear_22_001',
+    'bear_24_luisteren', 'bear_24_geinteresseerd', 'bear_14_006', 'bear_16_004',
+    'bear_17_002', 'bear_17_021', 'bear_19_006', 'bear_19_020', 'bear_20_001',
+    'bear_22_001',
   ],
   excited: [
-    'bear_17_002', 'bear_20_001', 'bear_20_017', 'bear_22_001', 'bear_12_004',
+    'bear_24_geinteresseerd', 'bear_24_luisteren', 'bear_12_004', 'bear_17_002',
+    'bear_20_001', 'bear_20_017', 'bear_22_001',
   ],
   questioning: [
-    'bear_15_002', 'bear_16_002', 'bear_19_004', 'bear_19_020', 'bear_17_027',
+    'bear_24_geinteresseerd', 'bear_24_denken', 'bear_24_luisteren', 'bear_15_002',
+    'bear_16_002', 'bear_17_027', 'bear_19_004', 'bear_19_020',
   ],
   firm: [
-    'bear_13_006', 'bear_17_026', 'bear_19_018', 'bear_19_024',
+    'bear_24_luisteren', 'bear_24_geinteresseerd', 'bear_12_006', 'bear_13_006',
+    'bear_14_006', 'bear_16_004', 'bear_16_006', 'bear_17_021', 'bear_17_022',
+    'bear_17_026', 'bear_17_027', 'bear_18_006', 'bear_19_006', 'bear_19_018',
+    'bear_19_020', 'bear_19_022', 'bear_19_024', 'bear_20_018', 'bear_23_006',
   ],
   calm: [
-    'bear_12_006', 'bear_16_006', 'bear_17_022', 'bear_17_027', 'bear_18_006',
-    'bear_19_022', 'bear_20_018', 'bear_23_006',
+    'bear_24_luisteren', 'bear_24_geinteresseerd', 'bear_12_006', 'bear_16_006',
+    'bear_17_022', 'bear_17_027', 'bear_18_006', 'bear_19_022', 'bear_20_018',
+    'bear_23_006',
   ],
 };
 
 const THINKING_POOL: readonly BearExpressionId[] = [
-  'bear_12_002', 'bear_15_002', 'bear_16_002', 'bear_17_005', 'bear_17_028',
-  'bear_18_002', 'bear_19_002', 'bear_19_004', 'bear_19_010', 'bear_19_014',
-  'bear_19_020', 'bear_20_004', 'bear_20_006', 'bear_23_002',
+  'bear_24_denken', 'bear_24_geinteresseerd', 'bear_12_002', 'bear_15_002',
+  'bear_16_002', 'bear_17_005', 'bear_17_028', 'bear_18_002', 'bear_19_002',
+  'bear_19_004', 'bear_19_010', 'bear_19_014', 'bear_19_020', 'bear_20_004',
+  'bear_20_006', 'bear_23_002',
+];
+
+const SAVED_POOL: readonly BearExpressionId[] = [
+  'bear_24_opgeslagen', 'bear_24_luisteren', 'bear_24_geinteresseerd',
 ];
 
 const MUTED_POOL: readonly BearExpressionId[] = [
-  'bear_15_006', 'bear_13_006', 'bear_17_026', 'bear_17_028', 'bear_18_002',
-  'bear_19_018', 'bear_19_024',
+  'bear_24_luisteren', 'bear_13_006', 'bear_15_006', 'bear_17_026', 'bear_17_028',
+  'bear_18_002', 'bear_19_018', 'bear_19_024',
 ];
 
 const IDLE_POOL: readonly BearExpressionId[] = [
+  'bear_24_luisteren', 'bear_24_geinteresseerd', 'bear_24_knipperen',
   'bear_20_001', 'bear_17_002', 'bear_22_001', 'bear_12_006', 'bear_14_006',
   'bear_16_006', 'bear_17_022', 'bear_17_027', 'bear_18_006', 'bear_19_006',
   'bear_19_022', 'bear_20_017', 'bear_20_018', 'bear_23_006',
 ];
 
-const ORGANIC_RHYTHM = [0.92, 1.12, 0.86, 1.06, 0.95, 1.18, 0.88] as const;
+export const ANCHOR_BEAR_FRAMES: readonly BearExpressionId[] = [
+  'bear_24_luisteren',
+  'bear_24_geinteresseerd',
+  'bear_24_denken',
+  'bear_24_opgeslagen',
+  'bear_24_knipperen',
+  'bear_24_spreken_zacht',
+];
+
+const ORGANIC_RHYTHM = [0.95, 1.08, 0.94, 1.06, 0.98, 1.12, 0.96] as const;
+
+function getSeriesPrefix(id: BearExpressionId): string {
+  const parts = id.split('_');
+  return parts.length >= 2 ? `${parts[0]}_${parts[1]}` : id;
+}
 
 export function resolveBearAgentState(
   presence: SpeakingPresenceState
 ): BearAgentState {
   if (presence === 'speaking') return 'speaking';
+  if (presence === 'saved') return 'saved';
   if (
     presence === 'thinking' ||
     presence === 'responding' ||
@@ -344,6 +396,9 @@ export function getBearSequenceForState(params: {
     if (agentLevel >= 0.1) return tonePools.mid;
     return tonePools.low;
   }
+  if (presence === 'saved') {
+    return SAVED_POOL;
+  }
   if (
     presence === 'thinking' ||
     presence === 'responding' ||
@@ -359,6 +414,7 @@ export function getBearSequenceForState(params: {
 export interface BearFrameStep {
   expressionId: BearExpressionId;
   delayMs: number;
+  transitionDurationMs: number;
 }
 
 export function computeNextBearFrame(params: {
@@ -373,15 +429,24 @@ export function computeNextBearFrame(params: {
   const rhythm = ORGANIC_RHYTHM[step % ORGANIC_RHYTHM.length];
   const pool = getBearSequenceForState({ presence, tone, agentLevel });
 
+  if (presence === 'saved') {
+    const savedId = step <= 1 ? 'bear_24_opgeslagen' : pool[step % pool.length];
+    return {
+      expressionId: savedId,
+      delayMs: savedId === 'bear_24_opgeslagen' ? 1600 : 1400,
+      transitionDurationMs: 420,
+    };
+  }
+
   let baseDelayMs: number;
   if (presence === 'speaking') {
-    baseDelayMs = agentLevel >= 0.28 ? 140 : agentLevel >= 0.1 ? 235 : 420;
+    baseDelayMs = agentLevel >= 0.28 ? 780 : agentLevel >= 0.1 ? 1080 : 1480;
     if (tone === 'excited') {
-      baseDelayMs *= 0.82;
-    } else if (tone === 'firm') {
       baseDelayMs *= 0.9;
+    } else if (tone === 'firm') {
+      baseDelayMs *= 1.0;
     } else if (tone === 'calm') {
-      baseDelayMs *= 1.4;
+      baseDelayMs *= 1.28;
     } else if (tone === 'questioning') {
       baseDelayMs *= 1.15;
     }
@@ -390,22 +455,70 @@ export function computeNextBearFrame(params: {
     presence === 'responding' ||
     presence === 'connecting'
   ) {
-    baseDelayMs = 820;
+    baseDelayMs = 1950;
   } else if (presence === 'listening') {
-    baseDelayMs = micLevel > 0.14 ? 680 : 1950;
+    baseDelayMs = micLevel > 0.14 ? 1850 : 3200;
   } else if (presence === 'muted') {
-    baseDelayMs = 2500;
+    baseDelayMs = 3800;
   } else {
-    baseDelayMs = tone === 'calm' ? 2800 : tone === 'excited' ? 1600 : 2100;
+    baseDelayMs = tone === 'calm' ? 4400 : tone === 'excited' ? 3200 : 3800;
   }
 
-  let candidate = pool[step % pool.length];
-  if (candidate === previousId && pool.length > 1) {
-    candidate = pool[(step + 1) % pool.length];
+  let candidate: BearExpressionId;
+  if (
+    presence === 'speaking' &&
+    step > 0 &&
+    step % 4 === 0 &&
+    previousId !== 'bear_24_spreken_zacht'
+  ) {
+    // Natural half-open mouth anchor frame reduces visual jumps during speech
+    candidate = 'bear_24_spreken_zacht';
+  } else if (
+    (presence === 'listening' || presence === 'idle') &&
+    step > 0 &&
+    step % 6 === 0 &&
+    previousId !== 'bear_24_knipperen'
+  ) {
+    // Occasional natural blink in exact same seated pose
+    return {
+      expressionId: 'bear_24_knipperen',
+      delayMs: 260,
+      transitionDurationMs: 150,
+    };
+  } else {
+    const adjustedStep =
+      presence === 'speaking'
+        ? step - Math.floor(step / 4)
+        : presence === 'listening' || presence === 'idle'
+          ? step - Math.floor(step / 6)
+          : step;
+    candidate = pool[adjustedStep % pool.length];
+    if (candidate === previousId && pool.length > 1) {
+      candidate = pool[(adjustedStep + 1) % pool.length];
+    }
   }
+
+  if (candidate === 'bear_24_knipperen') {
+    return {
+      expressionId: 'bear_24_knipperen',
+      delayMs: 260,
+      transitionDurationMs: 150,
+    };
+  }
+
+  const sameSeries = getSeriesPrefix(previousId) === getSeriesPrefix(candidate);
+  const transitionDurationMs =
+    presence === 'speaking'
+      ? sameSeries
+        ? 300
+        : 420
+      : sameSeries
+        ? 380
+        : 520;
 
   return {
     expressionId: candidate,
-    delayMs: Math.max(105, Math.round(baseDelayMs * rhythm)),
+    delayMs: Math.max(600, Math.round(baseDelayMs * rhythm)),
+    transitionDurationMs,
   };
 }

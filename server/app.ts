@@ -2,7 +2,7 @@ import express from 'express';
 import {
   ActivityHandling,
   EndSensitivity,
-  LiveServerMessage,
+  type LiveServerMessage,
   Modality,
   StartSensitivity,
   type Session,
@@ -14,6 +14,7 @@ import {
   ELEVENLABS_DEFAULT_TTS_MODEL,
   ensureBearsBatchElevenLabsAgent,
   formatElevenLabsError,
+  isElevenLabsConfigured,
   listElevenLabsVoices,
   resolveWorkingDaveVoice,
 } from './elevenlabsAgent.ts';
@@ -21,7 +22,7 @@ import {
   buildDutchInterviewerInstruction,
   createGeminiClient,
   createLiveGeminiClient,
-  DossierMutation,
+  type DossierMutation,
   INTERVIEW_TOOL_DECLARATIONS,
 } from './interviewAgent.ts';
 import {
@@ -69,11 +70,10 @@ export function createApp() {
 
   app.get('/api/health', (_req, res) => {
     const ai = createGeminiClient();
-    const el = createElevenLabsClient();
     res.json({
       ok: true,
       geminiConfigured: Boolean(ai),
-      elevenLabsConfigured: Boolean(el),
+      elevenLabsConfigured: isElevenLabsConfigured(),
       liveEngine: 'elevenlabs-agents',
       ttsModel: ELEVENLABS_DEFAULT_TTS_MODEL,
       chatModel: 'gemini-4-hydrogen',
@@ -83,7 +83,7 @@ export function createApp() {
   });
 
   app.get('/api/elevenlabs/voices', async (_req, res) => {
-    const el = createElevenLabsClient();
+    const el = await createElevenLabsClient();
     if (!el) {
       res.json({
         configured: false,
@@ -110,7 +110,7 @@ export function createApp() {
 
   app.post('/api/elevenlabs/session', async (req, res) => {
     try {
-      const el = createElevenLabsClient();
+      const el = await createElevenLabsClient();
       if (!el) {
         res.status(503).json({
           error:
@@ -130,9 +130,24 @@ export function createApp() {
       const normalizedVoice = normalizeVoiceSettings(body?.voiceSettings);
       const activeVoice = await resolveWorkingDaveVoice(el);
       const agentId = await ensureBearsBatchElevenLabsAgent(el, activeVoice);
-      const signed = await el.conversationalAi.conversations.getSignedUrl({
-        agentId,
-      });
+      const [webrtcResult, signedResult] = await Promise.allSettled([
+        el.conversationalAi.conversations.getWebrtcToken({ agentId }),
+        el.conversationalAi.conversations.getSignedUrl({ agentId }),
+      ]);
+      const conversationToken =
+        webrtcResult.status === 'fulfilled' ? webrtcResult.value.token : undefined;
+      const signedUrl =
+        signedResult.status === 'fulfilled' ? signedResult.value.signedUrl : undefined;
+
+      if (!conversationToken && !signedUrl) {
+        const firstErr =
+          signedResult.status === 'rejected'
+            ? signedResult.reason
+            : webrtcResult.status === 'rejected'
+              ? webrtcResult.reason
+              : new Error('Kon geen sessietoken of signed URL ophalen.');
+        throw firstErr;
+      }
 
       const systemPrompt = buildDutchInterviewerInstruction(currentState, {
         includeTranscript: true,
@@ -141,7 +156,8 @@ export function createApp() {
       const firstMessage = buildAgentFirstMessage(currentState);
 
       res.json({
-        signedUrl: signed.signedUrl,
+        conversationToken,
+        signedUrl,
         agentId,
         systemPrompt,
         firstMessage,
@@ -197,7 +213,7 @@ export function createApp() {
         .join('\n');
 
       const prompt = recentHistory
-        ? `Recent gesprek:\n${recentHistory}\n\nNieuwe reactie:\n${message.trim()}\n\nInstructie: Sla alle nieuwe info stil op via de tools. Reageer daarna als een scherp, warm mens: ga inhoudelijk in op wat net gezegd is (met een observatie, associatie of zachte prikkel) en stel een natuurlijke vervolgvraag.`
+        ? `Recent gesprek:\n${recentHistory}\n\nNieuwe reactie:\n${message.trim()}\n\nInstructie: Sla alle nieuwe info stil op via de tools. Reageer daarna serieus, nuchter en zakelijk zonder enthousiasme, lof of uitroeptekens, en stel een gerichte vervolgvraag.`
         : `Reactie van de klant: ${message.trim()}`;
 
       let workingState = currentState;
@@ -352,7 +368,7 @@ Geef uitsluitend de 4 alinea's terug als JSON-array van 4 strings.`;
         | undefined;
       const normalized = normalizeVoiceSettings(body);
 
-      const el = createElevenLabsClient();
+      const el = await createElevenLabsClient();
       if (!el) {
         res.status(503).json({
           error: 'ELEVENLABS_API_KEY ontbreekt op de server.',
@@ -376,6 +392,7 @@ Geef uitsluitend de 4 alinea's terug als JSON-array van 4 strings.`;
           stability: normalized.stability,
           similarityBoost: normalized.similarityBoost,
           speed: normalized.speakingSpeed,
+          style: 0,
           useSpeakerBoost: true,
         },
       });

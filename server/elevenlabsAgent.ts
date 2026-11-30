@@ -1,5 +1,5 @@
-import { ElevenLabsClient, type ElevenLabs } from '@elevenlabs/elevenlabs-js';
-import type { ElevenLabsVoiceOption, InterviewState } from '../src/types/interview';
+import type { ElevenLabs, ElevenLabsClient } from '@elevenlabs/elevenlabs-js';
+import type { ElevenLabsVoiceOption, InterviewState } from '../src/types/interview.ts';
 import {
   createInitialInterviewState,
   LOCKED_ELEVENLABS_VOICE_ID,
@@ -33,7 +33,7 @@ export const ELEVENLABS_ASR_KEYWORDS: string[] = [
 
 export const FALLBACK_WORKING_DAVE_VOICE_ID = 'svbwrxqlv89QWnaAW0fU';
 export const ELEVENLABS_DEFAULT_TTS_MODEL: ElevenLabs.TtsConversationalModel = 'eleven_v4';
-const AGENT_CONFIG_VERSION = 'v2-serious-deep';
+const AGENT_CONFIG_VERSION = 'v3-webrtc-reliable-stt';
 
 let cachedAgentId: string | null = null;
 let cachedAgentVoiceKey: string | null = null;
@@ -43,12 +43,22 @@ let cachedResolvedVoice: {
   expiresAt: number;
 } | null = null;
 
-export function createElevenLabsClient(): ElevenLabsClient | null {
+let cachedElevenLabsClientCtor: (new () => ElevenLabsClient) | null = null;
+
+export function isElevenLabsConfigured(): boolean {
   const apiKey = process.env.ELEVENLABS_API_KEY;
-  if (!apiKey || apiKey.trim() === '') {
+  return Boolean(apiKey && apiKey.trim() !== '');
+}
+
+export async function createElevenLabsClient(): Promise<ElevenLabsClient | null> {
+  if (!isElevenLabsConfigured()) {
     return null;
   }
-  return new ElevenLabsClient();
+  if (!cachedElevenLabsClientCtor) {
+    const mod = await import('@elevenlabs/elevenlabs-js');
+    cachedElevenLabsClientCtor = mod.ElevenLabsClient;
+  }
+  return new cachedElevenLabsClientCtor();
 }
 
 export const ELEVENLABS_CLIENT_TOOLS: ElevenLabs.PromptAgentApiModelOutputToolsItem[] = [
@@ -371,9 +381,11 @@ function buildAgentConfigPayload(
         userInputAudioFormat: 'pcm_16000',
       },
       turn: {
-        turnTimeout: 8,
+        turnTimeout: 12,
         turnEagerness: 'normal',
         silenceEndCallTimeout: -1,
+        retranscribeOnTurnTimeout: true,
+        transcribeOnDisabledInterruptions: true,
         turnModel: 'turn_v3',
       },
     },

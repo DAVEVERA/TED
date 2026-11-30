@@ -1,23 +1,27 @@
-export enum RequirementStatus {
-  OPEN = 'open',
-  NEEDS_CLARIFICATION = 'needs_clarification',
-  COMPLETED = 'completed',
-}
+export const RequirementStatus = {
+  OPEN: 'open',
+  NEEDS_CLARIFICATION: 'needs_clarification',
+  COMPLETED: 'completed',
+} as const;
+export type RequirementStatus =
+  (typeof RequirementStatus)[keyof typeof RequirementStatus];
 
-export enum WorkspaceTab {
-  STUDIO = 'studio',
-  DOSSIER = 'dossier',
-  BOTTLES = 'bottles',
-  LOGISTICS = 'logistics',
-  MEDIA_3D = 'media_3d',
-}
+export const WorkspaceTab = {
+  STUDIO: 'studio',
+  DOSSIER: 'dossier',
+  BOTTLES: 'bottles',
+  LOGISTICS: 'logistics',
+  MEDIA_3D: 'media_3d',
+} as const;
+export type WorkspaceTab = (typeof WorkspaceTab)[keyof typeof WorkspaceTab];
 
-export enum ChatModelTier {
-  HYDROGEN = 'gemini-4-hydrogen',
-  FLASH_LITE = 'gemini-3.1-flash-lite',
-  ARGON = 'gemini-4-argon',
-  CARBON = 'gemini-4-carbon',
-}
+export const ChatModelTier = {
+  HYDROGEN: 'gemini-4-hydrogen',
+  FLASH_LITE: 'gemini-3.1-flash-lite',
+  ARGON: 'gemini-4-argon',
+  CARBON: 'gemini-4-carbon',
+} as const;
+export type ChatModelTier = (typeof ChatModelTier)[keyof typeof ChatModelTier];
 
 export interface MediaAssetRecord {
   id: number | string;
@@ -30,13 +34,14 @@ export interface MediaAssetRecord {
   createdAt?: string;
 }
 
-export enum ModuleId {
-  BRAND_VISION = 'brand_vision',
-  BOTTLE_ORIGINS = 'bottle_origins',
-  BOTTLE_COPY_TASTING = 'bottle_copy_tasting',
-  WEBSHOP_PAYMENTS = 'webshop_payments',
-  SHIPPING_CARRIERS = 'shipping_carriers',
-}
+export const ModuleId = {
+  BRAND_VISION: 'brand_vision',
+  BOTTLE_ORIGINS: 'bottle_origins',
+  BOTTLE_COPY_TASTING: 'bottle_copy_tasting',
+  WEBSHOP_PAYMENTS: 'webshop_payments',
+  SHIPPING_CARRIERS: 'shipping_carriers',
+} as const;
+export type ModuleId = (typeof ModuleId)[keyof typeof ModuleId];
 
 export interface InterviewModule {
   id: ModuleId;

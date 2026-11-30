@@ -2,22 +2,17 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 're
 import { ConversationProvider, useConversation } from '@elevenlabs/react';
 import {
   Check,
-  ChevronDown,
-  ChevronUp,
+  MessageSquare,
   Mic,
   MicOff,
   Pencil,
   PhoneOff,
-  RefreshCw,
-  RotateCcw,
   Send,
-  Volume2,
   X,
 } from 'lucide-react';
 import {
   ElevenLabsVoiceOption,
   InterviewState,
-  RequirementItem,
   TranscriptTurn,
   VoiceSettings,
 } from '../types/interview';
@@ -25,9 +20,9 @@ import { ClientMutation } from '../utils/clientMutations';
 import {
   getLatestUserTranscriptTarget,
   VOICE_OPTIONS,
-  VOICE_TONE_PRESETS,
 } from '../utils/dossierEngine';
 import {
+  ANCHOR_BEAR_FRAMES,
   BEAR_EXPRESSIONS,
   BEAR_EXPRESSION_BY_ID,
   DEFAULT_BEAR_EXPRESSION_ID,
@@ -41,11 +36,6 @@ import {
   type BearToneCategory,
 } from '../utils/bearExpressions';
 import {
-  attachDeepVoiceFilterToElement,
-  attachDeepVoiceFilterToElevenLabsOutput,
-  type DeepVoiceFilterHandle,
-} from '../utils/deepVoiceFilter';
-import {
   SpeakingBubbleWave,
   SpeakingOrb,
   SpeakingPresenceState,
@@ -53,7 +43,6 @@ import {
 
 interface CleanInterviewStageProps {
   state: InterviewState;
-  activeRequirement: RequirementItem;
   voiceSettings: VoiceSettings;
   isSendingText: boolean;
   onUpdateVoiceSettings: (patch: Partial<VoiceSettings>) => void;
@@ -64,8 +53,10 @@ interface CleanInterviewStageProps {
 }
 
 type VoiceStatus = 'idle' | 'connecting' | 'live' | 'error';
+type InteractionMode = 'voice' | 'text';
 
 interface ElevenLabsSessionResponse {
+  conversationToken?: string;
   signedUrl?: string;
   agentId?: string;
   systemPrompt?: string;
@@ -82,14 +73,48 @@ interface ElevenLabsSessionResponse {
   error?: string;
 }
 
-function buildVoiceSignature(v: VoiceSettings): string {
-  return `${v.voiceId}|${v.toneStyle}|${v.speakingSpeed.toFixed(2)}|${v.stability.toFixed(2)}|${v.customPrompt}`;
+interface AudioInputOption {
+  deviceId: string;
+  label: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0?: { transcript?: string };
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionCtor = new () => BrowserSpeechRecognition;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
 }
 
 export interface BearAnimationSequenceState {
   agentState: BearAgentState;
   activeExpression: BearExpressionOption<BearExpressionId>;
   previousExpression: BearExpressionOption<BearExpressionId>;
+  transitionDurationMs: number;
   tone: BearToneCategory;
   sequence: readonly BearExpressionId[];
   frameIndex: number;
@@ -113,10 +138,12 @@ export function useBearAnimationSequence(params: {
   const [frameState, setFrameState] = useState<{
     currentId: BearExpressionId;
     previousId: BearExpressionId;
+    transitionDurationMs: number;
     frameIndex: number;
   }>({
     currentId: DEFAULT_BEAR_EXPRESSION_ID,
     previousId: DEFAULT_BEAR_EXPRESSION_ID,
+    transitionDurationMs: 420,
     frameIndex: 0,
   });
 
@@ -137,6 +164,10 @@ export function useBearAnimationSequence(params: {
   }, []);
 
   useEffect(() => {
+    for (const id of ANCHOR_BEAR_FRAMES) {
+      warmSrc(BEAR_EXPRESSION_BY_ID[id].src);
+    }
+
     let cancelled = false;
     let timerId: number | null = null;
     let index = 0;
@@ -199,6 +230,7 @@ export function useBearAnimationSequence(params: {
       setFrameState({
         currentId: next.expressionId,
         previousId: prevId,
+        transitionDurationMs: next.transitionDurationMs,
         frameIndex: stepRef.current,
       });
       warmLookahead(stepRef.current, next.expressionId);
@@ -206,7 +238,10 @@ export function useBearAnimationSequence(params: {
       targetDelayMs = next.delayMs;
     };
 
-    if (presence !== 'idle') {
+    if (agentState === 'saved') {
+      stepRef.current = 0;
+      advance(lastSwitchAt);
+    } else if (agentState === 'speaking' || agentState === 'thinking') {
       advance(lastSwitchAt);
     } else {
       const initialProbe = computeNextBearFrame({
@@ -235,12 +270,13 @@ export function useBearAnimationSequence(params: {
       cancelled = true;
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [presence, tone, warmSrc]);
+  }, [agentState, warmSrc]);
 
   return {
     agentState,
     activeExpression: BEAR_EXPRESSION_BY_ID[frameState.currentId],
     previousExpression: BEAR_EXPRESSION_BY_ID[frameState.previousId],
+    transitionDurationMs: frameState.transitionDurationMs,
     tone,
     sequence,
     frameIndex: frameState.frameIndex,
@@ -257,7 +293,6 @@ export function CleanInterviewStage(props: CleanInterviewStageProps) {
 
 function CleanInterviewStageInner({
   state,
-  activeRequirement,
   voiceSettings,
   isSendingText,
   onUpdateVoiceSettings,
@@ -266,15 +301,10 @@ function CleanInterviewStageInner({
   onAddLiveTranscript,
   onUpdateTranscriptTurn,
 }: CleanInterviewStageProps) {
+  const [interactionMode, setInteractionMode] = useState<InteractionMode>('voice');
   const [inputText, setInputText] = useState('');
-  const [isVoiceSettingsOpen, setIsVoiceSettingsOpen] = useState(false);
-  const [isTranscriptOpen, setIsTranscriptOpen] = useState(false);
-  const [lockedVoice, setLockedVoice] = useState<ElevenLabsVoiceOption>(VOICE_OPTIONS[0]);
   const [isRequestingSession, setIsRequestingSession] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
-  const [previewingVoiceId, setPreviewingVoiceId] = useState<string | null>(null);
-  const [previewError, setPreviewError] = useState<string | null>(null);
-  const [sessionVoiceSignature, setSessionVoiceSignature] = useState<string | null>(null);
   const [isMuted, setIsMuted] = useState(false);
   const [isAgentThinking, setIsAgentThinking] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
@@ -285,9 +315,12 @@ function CleanInterviewStageInner({
   const [transcriptDraft, setTranscriptDraft] = useState('');
   const [editingTurnId, setEditingTurnId] = useState<string | null>(null);
   const [restoreLiveCaption, setRestoreLiveCaption] = useState('');
+  const [audioInputs, setAudioInputs] = useState<AudioInputOption[]>([]);
+  const [selectedInputDeviceId, setSelectedInputDeviceId] = useState('');
+  const [isDictating, setIsDictating] = useState(false);
+  const [isSavedPulse, setIsSavedPulse] = useState(false);
 
-  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
-  const previewFilterRef = useRef<DeepVoiceFilterHandle | null>(null);
+  const savedPulseTimerRef = useRef<number | null>(null);
   const isEditingTranscriptRef = useRef(false);
   const stateRef = useRef(state);
   const voiceSettingsRef = useRef(voiceSettings);
@@ -296,7 +329,36 @@ function CleanInterviewStageInner({
   const onUpdateVoiceSettingsRef = useRef(onUpdateVoiceSettings);
   const inputCaptionRef = useRef('');
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
   const correctionInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const fallbackSessionRef = useRef<{
+    signedUrl: string;
+    overrides: {
+      agent: {
+        prompt: { prompt: string } | undefined;
+        firstMessage: string | undefined;
+        language: 'nl';
+      };
+      tts:
+        | {
+            voiceId: string | undefined;
+            modelId: string;
+            speed: number | undefined;
+            stability: number | undefined;
+            similarityBoost: number | undefined;
+          }
+        | undefined;
+      asr: { keywords: string[] } | undefined;
+    };
+    inputDeviceId?: string;
+  } | null>(null);
+  const didFallbackWsRef = useRef(false);
+
+  const supportsBrowserDictation = useMemo(
+    () => getSpeechRecognitionCtor() !== null,
+    []
+  );
 
   useEffect(() => {
     stateRef.current = state;
@@ -304,12 +366,6 @@ function CleanInterviewStageInner({
 
   useEffect(() => {
     voiceSettingsRef.current = voiceSettings;
-    if (previewAudioRef.current) {
-      previewAudioRef.current.playbackRate = Math.max(
-        0.78,
-        Math.min(0.96, voiceSettings.speakingSpeed * 0.94)
-      );
-    }
   }, [voiceSettings]);
 
   useEffect(() => {
@@ -328,7 +384,6 @@ function CleanInterviewStageInner({
     isEditingTranscriptRef.current = isEditingTranscript;
   }, [isEditingTranscript]);
 
-  // Load locked ElevenLabs voice metadata (XO2g9B43jNBCNx5vBRiZ)
   useEffect(() => {
     const controller = new AbortController();
     fetch('/api/elevenlabs/voices', { signal: controller.signal })
@@ -336,8 +391,7 @@ function CleanInterviewStageInner({
         if (!res.ok) return;
         const data = (await res.json()) as { voices?: ElevenLabsVoiceOption[] };
         if (Array.isArray(data.voices) && data.voices.length > 0) {
-          const soleVoice = data.voices[0];
-          setLockedVoice(soleVoice);
+          const soleVoice = data.voices[0] ?? VOICE_OPTIONS[0];
           if (
             voiceSettingsRef.current.voiceId !== soleVoice.id ||
             voiceSettingsRef.current.voiceName !== soleVoice.label
@@ -350,14 +404,125 @@ function CleanInterviewStageInner({
         }
       })
       .catch(() => {
-        // Fallback smoothly to local metadata for locked voice
+        // Fallback to local locked voice metadata
       });
     return () => controller.abort();
   }, []);
 
+  const refreshAudioInputs = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const inputs = devices
+        .filter((d) => d.kind === 'audioinput' && d.deviceId)
+        .map((d, idx) => ({
+          deviceId: d.deviceId,
+          label: d.label || `Microfoon ${idx + 1}`,
+        }));
+      setAudioInputs(inputs);
+      setSelectedInputDeviceId((current) => {
+        if (current && inputs.some((i) => i.deviceId === current)) return current;
+        const preferred =
+          inputs.find((i) => i.deviceId === 'default') ?? inputs[0];
+        return preferred?.deviceId ?? '';
+      });
+    } catch {
+      // ignore enumeration errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAudioInputs();
+    const mediaDevices = navigator.mediaDevices;
+    if (!mediaDevices?.addEventListener) return;
+    const handleDeviceChange = () => {
+      void refreshAudioInputs();
+    };
+    mediaDevices.addEventListener('devicechange', handleDeviceChange);
+    return () => {
+      mediaDevices.removeEventListener('devicechange', handleDeviceChange);
+    };
+  }, [refreshAudioInputs]);
+
+  const stopDictation = useCallback(() => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
+    setIsDictating(false);
+  }, []);
+
+  const triggerSavedPulse = useCallback(() => {
+    setIsSavedPulse(true);
+    if (savedPulseTimerRef.current !== null) {
+      window.clearTimeout(savedPulseTimerRef.current);
+    }
+    savedPulseTimerRef.current = window.setTimeout(() => {
+      setIsSavedPulse(false);
+      savedPulseTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  const dossierSaveSignature = useMemo(() => {
+    const reqSig = state.requirements
+      .map(
+        (r) =>
+          `${r.id}:${r.status}:${r.capturedAnswer.length}:${r.clarificationNote.length}`
+      )
+      .join('|');
+    const bottleSig = state.bottles
+      .map(
+        (b) =>
+          `${b.id}:${b.tasteTags.length}:${b.storyParagraphs.length}:${b.ingredients.length}:${b.aromaNotes.length}:${b.palateNotes.length}:${b.finishNotes.length}:${(b.baseSpiritAndAllergens ?? '').length}`
+      )
+      .join('|');
+    const annCount = state.annotations?.length ?? 0;
+    const storyCount = state.storylines?.length ?? 0;
+    return `${reqSig}::${bottleSig}::${annCount}::${storyCount}::${state.logistics.paymentProvider}:${state.logistics.shippingCostStandard}:${state.logistics.deliveryTimeframe}`;
+  }, [
+    state.requirements,
+    state.bottles,
+    state.annotations,
+    state.storylines,
+    state.logistics.paymentProvider,
+    state.logistics.shippingCostStandard,
+    state.logistics.deliveryTimeframe,
+  ]);
+
+  const prevDossierSaveSignatureRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (prevDossierSaveSignatureRef.current === null) {
+      prevDossierSaveSignatureRef.current = dossierSaveSignature;
+      return;
+    }
+    if (prevDossierSaveSignatureRef.current !== dossierSaveSignature) {
+      prevDossierSaveSignatureRef.current = dossierSaveSignature;
+      triggerSavedPulse();
+    }
+  }, [dossierSaveSignature, triggerSavedPulse]);
+
+  useEffect(() => {
+    return () => {
+      stopDictation();
+      if (savedPulseTimerRef.current !== null) {
+        window.clearTimeout(savedPulseTimerRef.current);
+      }
+    };
+  }, [stopDictation]);
+
   const makeClientToolResult = useCallback(
     (type: ClientMutation['type'], args: Record<string, unknown>): string => {
       onApplyMutationsRef.current([{ type, args }]);
+      if (type !== 'focus_requirement') {
+        triggerSavedPulse();
+      }
       const snapshot = stateRef.current;
       const activeTitle =
         snapshot.requirements.find((r) => r.id === snapshot.activeRequirementId)?.title ??
@@ -369,7 +534,7 @@ function CleanInterviewStageInner({
         activeTopicTitle: activeTitle,
       });
     },
-    []
+    [triggerSavedPulse]
   );
 
   const clientTools = useMemo(
@@ -396,11 +561,13 @@ function CleanInterviewStageInner({
     onConnect: () => {
       setVoiceError(null);
       setIsRequestingSession(false);
+      fallbackSessionRef.current = null;
+      didFallbackWsRef.current = false;
+      void refreshAudioInputs();
     },
     onDisconnect: (details) => {
       setIsRequestingSession(false);
       setIsAgentThinking(false);
-      setSessionVoiceSignature(null);
       setLiveOutputCaption('');
       setLiveInputCaption('');
       inputCaptionRef.current = '';
@@ -411,9 +578,22 @@ function CleanInterviewStageInner({
       }
     },
     onError: (message) => {
+      const pendingFallback = fallbackSessionRef.current;
+      if (pendingFallback && !didFallbackWsRef.current) {
+        didFallbackWsRef.current = true;
+        fallbackSessionRef.current = null;
+        setVoiceError(null);
+        conversation.startSession({
+          signedUrl: pendingFallback.signedUrl,
+          connectionType: 'websocket',
+          inputDeviceId: pendingFallback.inputDeviceId,
+          overrides: pendingFallback.overrides,
+        });
+        return;
+      }
       setIsRequestingSession(false);
       setIsAgentThinking(false);
-      setVoiceError(message || 'Er ging iets mis met de ElevenLabs-spraakverbinding.');
+      setVoiceError(message || 'Spraakverbinding mislukt.');
     },
     onMessage: (payload) => {
       const text = payload.message?.trim();
@@ -429,6 +609,33 @@ function CleanInterviewStageInner({
         setIsAgentThinking(false);
         setLiveOutputCaption('');
         onAddTranscriptRef.current('agent', text);
+      }
+    },
+    onIncomingEvent: (event) => {
+      if (!event || typeof event !== 'object') return;
+      const evt = event as Record<string, unknown>;
+      if (evt.type === 'user_transcript') {
+        const nested = evt.user_transcription_event as
+          | { user_transcript?: string }
+          | undefined;
+        const transcript = nested?.user_transcript?.trim();
+        if (transcript && !isEditingTranscriptRef.current) {
+          inputCaptionRef.current = transcript;
+          setLiveInputCaption(transcript);
+        }
+      } else if (evt.type === 'tentative_user_transcript') {
+        const nested = evt.tentative_user_transcription_event as
+          | { user_transcript?: string; tentative_user_transcript?: string }
+          | undefined;
+        const transcript = (
+          nested?.tentative_user_transcript ??
+          nested?.user_transcript ??
+          ''
+        ).trim();
+        if (transcript && !isEditingTranscriptRef.current) {
+          inputCaptionRef.current = transcript;
+          setLiveInputCaption(transcript);
+        }
       }
     },
     onAgentTyping: () => {
@@ -470,6 +677,9 @@ function CleanInterviewStageInner({
         onApplyMutationsRef.current([
           { type, args: (call.parameters ?? {}) as Record<string, unknown> },
         ]);
+        if (type !== 'focus_requirement') {
+          triggerSavedPulse();
+        }
       }
     },
   });
@@ -491,7 +701,6 @@ function CleanInterviewStageInner({
     }
   }, [isAgentSpeaking]);
 
-  // Sample real input/output volume for SpeakingOrb animation while live
   useEffect(() => {
     if (voiceStatus !== 'live') {
       setMicLevel(0);
@@ -522,24 +731,8 @@ function CleanInterviewStageInner({
   }, [voiceStatus, isMuted, isEditingTranscript, conversation]);
 
   useEffect(() => {
-    if (voiceStatus !== 'connecting' && voiceStatus !== 'live') return;
-    const handle = attachDeepVoiceFilterToElevenLabsOutput();
-    return () => handle.dispose();
-  }, [voiceStatus]);
-
-  useEffect(() => {
-    return () => {
-      previewFilterRef.current?.dispose();
-      previewFilterRef.current = null;
-    };
-  }, []);
-
-  // Scroll transcript panel smoothly
-  useEffect(() => {
-    if (!isTranscriptOpen) return;
     transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [
-    isTranscriptOpen,
     state.transcript.length,
     liveInputCaption,
     liveOutputCaption,
@@ -547,7 +740,6 @@ function CleanInterviewStageInner({
     isSendingText,
   ]);
 
-  // Keyboard shortcut: M to mute/unmute during live session
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (voiceStatus !== 'live') return;
@@ -555,6 +747,7 @@ function CleanInterviewStageInner({
       const isTyping =
         target?.tagName === 'TEXTAREA' ||
         target?.tagName === 'INPUT' ||
+        target?.tagName === 'SELECT' ||
         target?.isContentEditable;
       if (isTyping) return;
       if (e.key.toLowerCase() === 'm' && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -568,6 +761,8 @@ function CleanInterviewStageInner({
 
   async function stopVoiceSession() {
     setIsRequestingSession(false);
+    fallbackSessionRef.current = null;
+    didFallbackWsRef.current = false;
     try {
       conversation.endSession();
     } catch {
@@ -582,28 +777,38 @@ function CleanInterviewStageInner({
     setEditingTurnId(null);
     setRestoreLiveCaption('');
     setIsAgentThinking(false);
-    setSessionVoiceSignature(null);
     setMicLevel(0);
     setAgentLevel(0);
   }
 
   async function startVoiceSession() {
+    stopDictation();
+    setInteractionMode('voice');
     setVoiceError(null);
     setIsRequestingSession(true);
-    if (previewAudioRef.current) {
-      previewAudioRef.current.pause();
-      previewAudioRef.current = null;
-      previewFilterRef.current?.dispose();
-      previewFilterRef.current = null;
-      setPreviewingVoiceId(null);
-    }
+    fallbackSessionRef.current = null;
+    didFallbackWsRef.current = false;
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error(
-          'Deze browser ondersteunt geen microfoonopname. Open eventueel Transcript & tekst hieronder.'
+          'Deze browser ondersteunt geen microfoonopname. Gebruik de chat om verder te werken.'
         );
       }
+
+      const probeStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          deviceId:
+            selectedInputDeviceId && selectedInputDeviceId !== 'default'
+              ? { ideal: selectedInputDeviceId }
+              : undefined,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      probeStream.getTracks().forEach((track) => track.stop());
+      await refreshAudioInputs();
 
       const activeSettings = voiceSettingsRef.current;
       const res = await fetch('/api/elevenlabs/session', {
@@ -616,54 +821,161 @@ function CleanInterviewStageInner({
       });
 
       const data = (await res.json()) as ElevenLabsSessionResponse;
-      if (!res.ok || !data.signedUrl) {
+      if (!res.ok || (!data.conversationToken && !data.signedUrl)) {
         throw new Error(
-          data.error || 'Kon geen ElevenLabs-gesprekssessie initialiseren.'
+          data.error || 'Kon geen gesprekssessie initialiseren.'
         );
       }
 
-      setSessionVoiceSignature(buildVoiceSignature(activeSettings));
-
-      conversation.startSession({
-        signedUrl: data.signedUrl,
-        connectionType: 'websocket',
-        overrides: {
-          agent: {
-            prompt: data.systemPrompt ? { prompt: data.systemPrompt } : undefined,
-            firstMessage: data.firstMessage,
-            language: 'nl',
-          },
-          tts: data.ttsConfig
-            ? {
-                voiceId: data.ttsConfig.voiceId,
-                modelId: data.ttsConfig.modelId ?? 'eleven_v4',
-                speed: data.ttsConfig.speed,
-                stability: data.ttsConfig.stability,
-                similarityBoost: data.ttsConfig.similarityBoost,
-              }
-            : undefined,
-          asr: data.asrKeywords
-            ? {
-                keywords: data.asrKeywords,
-              }
-            : undefined,
+      const overrides = {
+        agent: {
+          prompt: data.systemPrompt ? { prompt: data.systemPrompt } : undefined,
+          firstMessage: data.firstMessage,
+          language: 'nl' as const,
         },
-      });
+        tts: data.ttsConfig
+          ? {
+              voiceId: data.ttsConfig.voiceId,
+              modelId: data.ttsConfig.modelId ?? 'eleven_v4',
+              speed: data.ttsConfig.speed,
+              stability: data.ttsConfig.stability,
+              similarityBoost: data.ttsConfig.similarityBoost,
+            }
+          : undefined,
+        asr: data.asrKeywords
+          ? {
+              keywords: data.asrKeywords,
+            }
+          : undefined,
+      };
+
+      const inputDeviceId =
+        selectedInputDeviceId && selectedInputDeviceId !== 'default'
+          ? selectedInputDeviceId
+          : undefined;
+
+      if (data.conversationToken) {
+        if (data.signedUrl) {
+          fallbackSessionRef.current = {
+            signedUrl: data.signedUrl,
+            overrides,
+            inputDeviceId,
+          };
+        }
+        conversation.startSession({
+          conversationToken: data.conversationToken,
+          connectionType: 'webrtc',
+          inputDeviceId,
+          overrides,
+        });
+      } else if (data.signedUrl) {
+        conversation.startSession({
+          signedUrl: data.signedUrl,
+          connectionType: 'websocket',
+          inputDeviceId,
+          overrides,
+        });
+      }
     } catch (err) {
       const msg =
         err instanceof Error
           ? err.message
-          : 'Microfoontoegang geweigerd of ElevenLabs-verbinding mislukt.';
+          : 'Microfoontoegang geweigerd of verbinding mislukt.';
       setVoiceError(msg);
       setIsRequestingSession(false);
     }
   }
 
+  async function handleSwitchToTextOnly() {
+    stopDictation();
+    if (voiceStatus === 'live' || voiceStatus === 'connecting') {
+      await stopVoiceSession();
+    }
+    setVoiceError(null);
+    setInteractionMode('text');
+    window.setTimeout(() => {
+      chatInputRef.current?.focus();
+    }, 0);
+  }
+
+  async function handleInputDeviceChange(deviceId: string) {
+    setSelectedInputDeviceId(deviceId);
+    if (voiceStatus === 'live') {
+      try {
+        await conversation.changeInputDevice({
+          inputDeviceId: deviceId === 'default' ? undefined : deviceId,
+        });
+      } catch {
+        setVoiceError('Kon microfoon niet wisselen tijdens het gesprek.');
+      }
+    }
+  }
+
+  function handleToggleDictation() {
+    if (isDictating) {
+      stopDictation();
+      return;
+    }
+
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) return;
+
+    const recognition = new Ctor();
+    recognition.lang = 'nl-NL';
+    recognition.continuous = true;
+    recognition.interimResults = true;
+
+    const basePrefix = inputText.trim();
+    let finalTranscript = '';
+
+    recognition.onresult = (event) => {
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const res = event.results[i];
+        const piece = res?.[0]?.transcript ?? '';
+        if (!piece) continue;
+        if (res.isFinal) {
+          finalTranscript += `${piece} `;
+        } else {
+          interim += piece;
+        }
+      }
+      const combined = [basePrefix, `${finalTranscript}${interim}`.trim()]
+        .filter(Boolean)
+        .join(' ');
+      setInputText(combined);
+      if (combined && !isEditingTranscriptRef.current) {
+        inputCaptionRef.current = combined;
+        setLiveInputCaption(combined);
+      }
+    };
+
+    recognition.onerror = () => {
+      stopDictation();
+    };
+
+    recognition.onend = () => {
+      recognitionRef.current = null;
+      setIsDictating(false);
+    };
+
+    recognitionRef.current = recognition;
+    setIsDictating(true);
+    try {
+      recognition.start();
+    } catch {
+      stopDictation();
+    }
+  }
+
   async function handleSubmitText(e: FormEvent) {
     e.preventDefault();
+    stopDictation();
     const trimmed = inputText.trim();
     if (!trimmed || isSendingText) return;
     setInputText('');
+    inputCaptionRef.current = '';
+    setLiveInputCaption('');
 
     if (voiceStatus === 'live') {
       onAddLiveTranscript('client', trimmed);
@@ -756,94 +1068,10 @@ function CleanInterviewStageInner({
     }
   }
 
-  async function handlePreviewVoice() {
-    const targetVoiceId = lockedVoice.id;
-    setPreviewError(null);
-
-    if (previewAudioRef.current) {
-      previewAudioRef.current.pause();
-      previewAudioRef.current = null;
-      previewFilterRef.current?.dispose();
-      previewFilterRef.current = null;
-      if (previewingVoiceId === targetVoiceId) {
-        setPreviewingVoiceId(null);
-        return;
-      }
-    }
-
-    setPreviewingVoiceId(targetVoiceId);
-    try {
-      const response = await fetch('/api/voice/preview', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...voiceSettings,
-          voiceId: targetVoiceId,
-          voiceName: lockedVoice.label,
-          sampleText: lockedVoice.sampleLine,
-        }),
-      });
-      const data = (await response.json()) as {
-        audioBase64?: string;
-        mimeType?: string;
-        error?: string;
-      };
-      if (!response.ok || !data.audioBase64) {
-        throw new Error(data.error || 'Kon ElevenLabs-stemvoorbeeld niet ophalen.');
-      }
-
-      const audio = new Audio(
-        `data:${data.mimeType ?? 'audio/mpeg'};base64,${data.audioBase64}`
-      );
-      previewAudioRef.current = audio;
-      previewFilterRef.current?.dispose();
-      previewFilterRef.current = attachDeepVoiceFilterToElement(audio);
-      audio.playbackRate = Math.max(
-        0.78,
-        Math.min(0.96, voiceSettings.speakingSpeed * 0.94)
-      );
-      audio.onended = () => {
-        if (previewAudioRef.current === audio) {
-          previewAudioRef.current = null;
-        }
-        previewFilterRef.current?.dispose();
-        previewFilterRef.current = null;
-        setPreviewingVoiceId(null);
-      };
-      audio.onerror = () => {
-        previewFilterRef.current?.dispose();
-        previewFilterRef.current = null;
-        setPreviewingVoiceId(null);
-        setPreviewError('Browser kon het stemvoorbeeld niet afspelen.');
-      };
-      await audio.play();
-    } catch (err) {
-      setPreviewingVoiceId(null);
-      setPreviewError(
-        err instanceof Error ? err.message : 'Kon stemvoorbeeld niet afspelen.'
-      );
-    }
-  }
-
-  async function handleApplyLiveVoiceChange() {
-    await stopVoiceSession();
-    window.setTimeout(() => {
-      void startVoiceSession();
-    }, 150);
-  }
-
   const latestUserTarget = getLatestUserTranscriptTarget(
     liveInputCaption,
     state.transcript
   );
-  const currentVoiceSignature = buildVoiceSignature(voiceSettings);
-  const hasPendingLiveVoiceChange =
-    voiceStatus === 'live' &&
-    sessionVoiceSignature !== null &&
-    sessionVoiceSignature !== currentVoiceSignature;
-  const activeToneMeta =
-    VOICE_TONE_PRESETS.find((t) => t.id === voiceSettings.toneStyle) ??
-    VOICE_TONE_PRESETS[0];
   const dialogueTurns = state.transcript.filter((t) => t.role !== 'system');
   const isLiveAgentSpeaking =
     voiceStatus === 'live' && (isAgentSpeaking || Boolean(liveOutputCaption));
@@ -854,16 +1082,21 @@ function CleanInterviewStageInner({
       ? 'thinking'
       : isSendingText
         ? 'responding'
-        : voiceStatus === 'live'
-          ? isMuted
-            ? 'muted'
-            : 'listening'
-          : voiceStatus === 'connecting'
-            ? 'connecting'
-            : 'idle';
+        : isSavedPulse
+          ? 'saved'
+          : voiceStatus === 'live'
+            ? isMuted
+              ? 'muted'
+              : 'listening'
+            : voiceStatus === 'connecting'
+              ? 'connecting'
+              : 'idle';
 
   const isStageElevated =
-    presence === 'speaking' || presence === 'thinking' || presence === 'responding';
+    presence === 'speaking' ||
+    presence === 'thinking' ||
+    presence === 'responding' ||
+    presence === 'saved';
 
   const activeUtteranceText =
     presence === 'speaking'
@@ -882,18 +1115,13 @@ function CleanInterviewStageInner({
     toneStyle: voiceSettings.toneStyle,
   });
 
-  return (
-    <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-4 sm:px-6 py-8 sm:py-12">
-      <section aria-label="Huidig onderwerp" className="mb-8 text-center">
-        <p className="text-xs font-medium text-stone-500">Huidig onderwerp</p>
-        <h1 className="mt-1.5 font-editorial text-3xl sm:text-4xl font-semibold text-stone-950 leading-tight text-balance">
-          {activeRequirement.title}
-        </h1>
-      </section>
+  const micMeterWidth = `${Math.min(100, Math.round(micLevel * 180))}%`;
 
+  return (
+    <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-4 sm:px-6 py-8 sm:py-10">
       <section
-        aria-label="Spraakgesprek"
-        className={`rounded-2xl border bg-white px-6 py-10 sm:py-12 transition-colors duration-200 ${
+        aria-label="Gesprek"
+        className={`rounded-2xl border bg-white px-5 sm:px-6 py-8 sm:py-10 transition-colors duration-200 ${
           isStageElevated ? 'border-amber-300' : 'border-stone-200'
         }`}
       >
@@ -904,11 +1132,12 @@ function CleanInterviewStageInner({
             micLevel={micLevel}
             expression={bearAnimation.activeExpression}
             previousExpression={bearAnimation.previousExpression}
+            transitionDurationMs={bearAnimation.transitionDurationMs}
             agentState={bearAnimation.agentState}
             tone={bearAnimation.tone}
           />
 
-          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
             {voiceStatus === 'live' ? (
               <>
                 <button
@@ -928,6 +1157,15 @@ function CleanInterviewStageInner({
 
                 <button
                   type="button"
+                  onClick={() => void handleSwitchToTextOnly()}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-xs font-semibold text-stone-800 transition-colors hover:border-stone-400 hover:bg-stone-50 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
+                >
+                  <MessageSquare className="h-4 w-4" aria-hidden="true" />
+                  Verder zonder spraak
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => void stopVoiceSession()}
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-red-700 px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-red-800 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-700"
                 >
@@ -936,44 +1174,214 @@ function CleanInterviewStageInner({
                 </button>
               </>
             ) : (
-              <button
-                type="button"
-                disabled={voiceStatus === 'connecting'}
-                onClick={() => void startVoiceSession()}
-                className="inline-flex min-h-[48px] items-center gap-2.5 rounded-xl bg-amber-800 px-7 py-3 text-sm font-semibold text-white transition-colors hover:bg-amber-900 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700 focus-visible:ring-offset-2"
-              >
-                <Mic className="h-4 w-4" aria-hidden="true" />
-                {voiceStatus === 'connecting' ? 'Verbinden...' : 'Start gesprek'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={voiceStatus === 'connecting'}
+                  onClick={() => void startVoiceSession()}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-amber-800 px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-amber-900 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700 focus-visible:ring-offset-2"
+                >
+                  <Mic className="h-4 w-4" aria-hidden="true" />
+                  {voiceStatus === 'connecting'
+                    ? 'Verbinden...'
+                    : interactionMode === 'text'
+                      ? 'Schakel spraak in'
+                      : 'Start gesprek'}
+                </button>
+
+                {interactionMode !== 'text' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSwitchToTextOnly()}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-stone-300 bg-[#FAF9F6] px-5 py-2.5 text-sm font-semibold text-stone-800 transition-colors hover:border-stone-400 hover:bg-stone-100 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
+                  >
+                    <MessageSquare className="h-4 w-4" aria-hidden="true" />
+                    Zonder spraak
+                  </button>
+                )}
+              </>
             )}
           </div>
 
+          {voiceStatus === 'live' && (
+            <div className="mt-4 flex w-full flex-wrap items-center justify-center gap-3">
+              <div
+                aria-label="Microfoonniveau"
+                className="h-1.5 w-28 overflow-hidden rounded-full bg-stone-200"
+              >
+                <div
+                  className="h-full rounded-full bg-emerald-600 transition-[width] duration-75"
+                  style={{ width: isMuted ? '0%' : micMeterWidth }}
+                />
+              </div>
+
+              {audioInputs.length > 1 && (
+                <select
+                  aria-label="Microfoon kiezen"
+                  value={selectedInputDeviceId}
+                  onChange={(e) => void handleInputDeviceChange(e.target.value)}
+                  className="max-w-[240px] truncate rounded-lg border border-stone-200 bg-[#FAF9F6] px-2.5 py-1 text-xs text-stone-700 focus:border-amber-800 focus:outline-none"
+                >
+                  {audioInputs.map((device) => (
+                    <option key={device.deviceId} value={device.deviceId}>
+                      {device.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
+
           {voiceError && (
-            <p role="alert" className="mt-5 max-w-md text-center text-xs text-red-800">
+            <p role="alert" className="mt-4 max-w-md text-center text-xs text-red-800">
               {voiceError}
             </p>
           )}
 
-          {/* Transcriptie Controle Overlay */}
+          {/* Chatfunctie boven Transcriptie Controle */}
+          <section
+            aria-label="Chat"
+            className="mt-6 w-full rounded-xl border border-stone-200 bg-[#FAF9F6] p-3.5 text-left"
+          >
+            <div
+              aria-label="Berichten"
+              className="max-h-64 space-y-2.5 overflow-y-auto pr-1"
+            >
+              {dialogueTurns.map((turn: TranscriptTurn) => {
+                const isAgent = turn.role === 'agent';
+                return (
+                  <article
+                    key={turn.id}
+                    className={`max-w-[92%] rounded-xl border px-3.5 py-2 ${
+                      isAgent
+                        ? 'mr-auto border-stone-200 bg-white'
+                        : 'ml-auto border-amber-200/80 bg-amber-50/70'
+                    }`}
+                  >
+                    <div className="mb-0.5 flex items-center justify-between gap-4 text-[11px] text-stone-500">
+                      <span className="font-semibold text-stone-800">
+                        {isAgent ? 'D.A.V.E.' : 'Jij'}
+                      </span>
+                      <span className="font-mono tabular-nums">{turn.timestamp}</span>
+                    </div>
+                    <p className="text-sm leading-relaxed text-stone-900 whitespace-pre-wrap">
+                      {turn.text}
+                    </p>
+                  </article>
+                );
+              })}
+
+              {liveInputCaption && (
+                <div className="ml-auto max-w-[92%] rounded-xl border border-amber-200/80 bg-amber-50/50 px-3.5 py-2 text-sm text-stone-800">
+                  {liveInputCaption}
+                </div>
+              )}
+
+              {isLiveAgentSpeaking && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="mr-auto max-w-[92%] rounded-xl border border-amber-300/90 bg-white px-3.5 py-2 text-sm text-stone-900"
+                >
+                  <div className="mb-0.5 flex items-center gap-2 text-[11px] font-medium text-amber-900">
+                    <SpeakingBubbleWave mode="speaking" />
+                    <span className="font-semibold">D.A.V.E.</span>
+                  </div>
+                  <p className="leading-relaxed whitespace-pre-wrap">
+                    {liveOutputCaption || '...'}
+                  </p>
+                </div>
+              )}
+
+              {isSendingText && !isLiveAgentSpeaking && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="mr-auto max-w-xs rounded-xl border border-amber-200/90 bg-white px-3.5 py-2 text-xs text-amber-950"
+                >
+                  <div className="flex items-center gap-2">
+                    <SpeakingBubbleWave mode="responding" />
+                    <span className="font-medium">Antwoordt...</span>
+                  </div>
+                </div>
+              )}
+
+              <div ref={transcriptEndRef} />
+            </div>
+
+            <form
+              onSubmit={handleSubmitText}
+              className="mt-3 flex items-end gap-2 border-t border-stone-200/80 pt-3"
+            >
+              <div className="flex-1">
+                <label htmlFor="interview-chat-input" className="sr-only">
+                  Typ je antwoord
+                </label>
+                <textarea
+                  ref={chatInputRef}
+                  id="interview-chat-input"
+                  rows={2}
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSubmitText(e);
+                    }
+                  }}
+                  placeholder="Typ je antwoord..."
+                  className="w-full resize-none rounded-lg border border-stone-200 bg-white px-3 py-2 text-sm text-stone-950 placeholder:text-stone-400 focus:border-amber-800 focus:outline-none"
+                />
+              </div>
+
+              {supportsBrowserDictation && voiceStatus !== 'live' && (
+                <button
+                  type="button"
+                  onClick={handleToggleDictation}
+                  aria-label={isDictating ? 'Stop dicteren' : 'Dicteer naar tekst'}
+                  className={`inline-flex min-h-[44px] items-center justify-center rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700 ${
+                    isDictating
+                      ? 'border-red-300 bg-red-50 text-red-800'
+                      : 'border-stone-200 bg-white text-stone-700 hover:border-stone-400'
+                  }`}
+                >
+                  {isDictating ? (
+                    <MicOff className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Mic className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+              )}
+
+              <button
+                type="submit"
+                disabled={!inputText.trim() || isSendingText}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-stone-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-amber-900 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
+              >
+                <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                Verstuur
+              </button>
+            </form>
+          </section>
+
+          {/* Transcriptie Controle */}
           <section
             aria-label="Transcriptie Controle"
-            className="mt-7 w-full rounded-xl border border-stone-200/90 bg-[#FAF9F6] px-4 py-3 text-left"
+            className="mt-4 w-full rounded-xl border border-stone-200/90 bg-[#FAF9F6] px-4 py-3 text-left"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-stone-900">
                 Transcriptie Controle
               </span>
-              <span className="text-[11px] text-stone-500">
-                {isEditingTranscript
-                  ? voiceStatus === 'live'
+              {isEditingTranscript ? (
+                <span className="text-[11px] text-stone-500">
+                  {voiceStatus === 'live'
                     ? 'Aanpassen — microfoon gedempt'
-                    : 'Tekst aanpassen'
-                  : latestUserTarget
-                    ? latestUserTarget.isLiveDraft
-                      ? 'Live herkend · klik om te corrigeren'
-                      : 'Laatste zin · klik om aan te passen'
-                    : 'Wacht op spraak'}
-              </span>
+                    : 'Tekst aanpassen'}
+                </span>
+              ) : latestUserTarget?.isLiveDraft ? (
+                <span className="text-[11px] text-stone-500">Live herkend</span>
+              ) : null}
             </div>
 
             {isEditingTranscript ? (
@@ -1024,7 +1432,7 @@ function CleanInterviewStageInner({
               <button
                 type="button"
                 onClick={handleStartTranscriptEdit}
-                aria-label={`Pas laatste zin aan: ${latestUserTarget.text}`}
+                aria-label={`Pas aan: ${latestUserTarget.text}`}
                 className="group mt-2 flex w-full items-start justify-between gap-3 rounded-lg border border-stone-200/80 bg-white px-3.5 py-2.5 text-left transition-colors hover:border-amber-700/70 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
               >
                 <span className="text-sm leading-relaxed text-stone-900 break-words">
@@ -1035,374 +1443,9 @@ function CleanInterviewStageInner({
                   aria-hidden="true"
                 />
               </button>
-            ) : (
-              <p className="mt-1.5 text-xs leading-relaxed text-stone-500">
-                Je laatste gesproken zin verschijnt hier direct — klik op de tekst om een woord te corrigeren voordat of nadat de agent reageert.
-              </p>
-            )}
+            ) : null}
           </section>
         </div>
-      </section>
-
-      {/* Collapsible Voice & Style Panel (Hidden) */}
-      <section aria-label="Stem en spreekstijl" className="mt-5 hidden">
-        <button
-          type="button"
-          aria-expanded={isVoiceSettingsOpen}
-          aria-controls="voice-settings-panel"
-          onClick={() => setIsVoiceSettingsOpen((open) => !open)}
-          className="hidden w-full min-h-[44px] items-center justify-between gap-4 rounded-xl border border-stone-200 bg-white px-4 py-3 text-left transition-colors hover:border-stone-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
-        >
-          <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600">
-            <span className="font-medium text-stone-800">Stem &amp; stijl</span>
-            <span aria-hidden="true" className="text-stone-300">
-              ·
-            </span>
-            <span className="font-medium text-stone-700">{voiceSettings.voiceName}</span>
-            <span aria-hidden="true" className="text-stone-300">
-              ·
-            </span>
-            <span className="text-stone-500">{activeToneMeta.label}</span>
-            <span className="inline-flex items-center gap-2 whitespace-nowrap text-stone-500 tabular-nums">
-              <span aria-hidden="true" className="text-stone-300">
-                ·
-              </span>
-              {voiceSettings.speakingSpeed.toFixed(2)}×
-            </span>
-          </div>
-          {isVoiceSettingsOpen ? (
-            <ChevronUp className="h-4 w-4 shrink-0 text-stone-500" aria-hidden="true" />
-          ) : (
-            <ChevronDown className="h-4 w-4 shrink-0 text-stone-500" aria-hidden="true" />
-          )}
-        </button>
-
-        {isVoiceSettingsOpen && (
-          <div
-            id="voice-settings-panel"
-            className="mt-2 rounded-xl border border-stone-200 bg-white p-4 space-y-5"
-          >
-            {/* 1. Vaste ElevenLabs-stem */}
-            <div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="text-xs font-semibold text-stone-900">
-                    Stem: {lockedVoice.label}
-                  </span>
-                  <span className="block text-[11px] text-stone-500">
-                    {lockedVoice.character}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  disabled={previewingVoiceId !== null}
-                  onClick={() => void handlePreviewVoice()}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-stone-200 bg-[#FAF9F6] px-3 py-1 text-xs font-medium text-stone-800 transition-colors hover:border-amber-700 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
-                >
-                  <Volume2 className="h-3.5 w-3.5 text-amber-800" aria-hidden="true" />
-                  {previewingVoiceId === lockedVoice.id
-                    ? 'Afspelen...'
-                    : `Beluister ${lockedVoice.label}`}
-                </button>
-              </div>
-
-              {previewError && (
-                <p role="alert" className="mt-2 text-xs text-red-800">
-                  {previewError}
-                </p>
-              )}
-            </div>
-
-            {/* 2. Spreekstijl / Toon */}
-            <div className="border-t border-stone-100 pt-4">
-              <span className="block text-xs font-semibold text-stone-900 mb-2">
-                Spreekstijl &amp; houding
-              </span>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {VOICE_TONE_PRESETS.map((tone) => {
-                  const selected = voiceSettings.toneStyle === tone.id;
-                  return (
-                    <button
-                      key={tone.id}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => onUpdateVoiceSettings({ toneStyle: tone.id })}
-                      className={`rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700 ${
-                        selected
-                          ? 'border-stone-900 bg-stone-900 text-white'
-                          : 'border-stone-200 bg-[#FAF9F6] text-stone-800 hover:border-stone-400'
-                      }`}
-                    >
-                      <span className="block text-xs font-semibold">{tone.label}</span>
-                      <span
-                        className={`mt-0.5 block text-[11px] ${
-                          selected ? 'text-stone-300' : 'text-stone-500'
-                        }`}
-                      >
-                        {tone.hint}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* 3. Spreektempo & Stemvastheid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-stone-100 pt-4">
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <label
-                    htmlFor="voice-speed-slider"
-                    className="text-xs font-semibold text-stone-900"
-                  >
-                    Spreektempo
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs font-medium text-stone-800 tabular-nums">
-                      {voiceSettings.speakingSpeed.toFixed(2)}×
-                    </span>
-                    {voiceSettings.speakingSpeed !== 0.86 && (
-                      <button
-                        type="button"
-                        onClick={() => onUpdateVoiceSettings({ speakingSpeed: 0.86 })}
-                        aria-label="Herstel spreektempo naar 0.86×"
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-900 hover:underline cursor-pointer"
-                      >
-                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                        0.86×
-                      </button>
-                    )}
-                  </div>
-                </div>
-                <input
-                  id="voice-speed-slider"
-                  type="range"
-                  min={0.7}
-                  max={1.2}
-                  step={0.02}
-                  value={voiceSettings.speakingSpeed}
-                  onChange={(e) =>
-                    onUpdateVoiceSettings({ speakingSpeed: Number(e.target.value) })
-                  }
-                  className="w-full accent-amber-800 cursor-pointer"
-                />
-                <div className="mt-1 flex justify-between text-[11px] text-stone-500 tabular-nums">
-                  <span>Rustiger (0.70×)</span>
-                  <span>Diep (0.86×)</span>
-                  <span>Vlotter (1.20×)</span>
-                </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-1.5">
-                  <label
-                    htmlFor="voice-stability-slider"
-                    className="text-xs font-semibold text-stone-900"
-                  >
-                    Stemvastheid
-                  </label>
-                  <span className="font-mono text-xs font-medium text-stone-800 tabular-nums">
-                    {Math.round(voiceSettings.stability * 100)}%
-                  </span>
-                </div>
-                <input
-                  id="voice-stability-slider"
-                  type="range"
-                  min={0.2}
-                  max={0.95}
-                  step={0.01}
-                  value={voiceSettings.stability}
-                  onChange={(e) =>
-                    onUpdateVoiceSettings({ stability: Number(e.target.value) })
-                  }
-                  className="w-full accent-amber-800 cursor-pointer"
-                />
-                <div className="mt-1 flex justify-between text-[11px] text-stone-500 tabular-nums">
-                  <span>Expressiever</span>
-                  <span>Gebalanceerd</span>
-                  <span>Stabieler</span>
-                </div>
-              </div>
-            </div>
-
-            {/* 4. Extra aanwijzing */}
-            <div className="border-t border-stone-100 pt-4">
-              <label
-                htmlFor="voice-custom-prompt"
-                className="block text-xs font-semibold text-stone-900 mb-1.5"
-              >
-                Extra stem- &amp; stijlaanwijzing (optioneel)
-              </label>
-              <input
-                id="voice-custom-prompt"
-                type="text"
-                maxLength={240}
-                value={voiceSettings.customPrompt}
-                onChange={(e) =>
-                  onUpdateVoiceSettings({ customPrompt: e.target.value })
-                }
-                placeholder="Bijv. Korte zinnen, rustiger ritme, iets kritischer..."
-                className="w-full rounded-lg border border-stone-200 bg-[#FAF9F6] px-3 py-2 text-xs text-stone-950 placeholder:text-stone-400 focus:border-amber-800 focus:bg-white focus:outline-none"
-              />
-            </div>
-
-            {hasPendingLiveVoiceChange && (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2.5">
-                <p className="text-xs text-amber-950">
-                  Je hebt de ElevenLabs-stem of instellingen aangepast tijdens het gesprek.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void handleApplyLiveVoiceChange()}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-amber-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-900 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  Herstart gesprek met {voiceSettings.voiceName}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </section>
-
-      {/* Collapsible Transcript & Text Fallback Dropdown (Closed by Default) */}
-      <section aria-label="Transcript en tekstinvoer" className="mt-3">
-        <button
-          type="button"
-          aria-expanded={isTranscriptOpen}
-          aria-controls="transcript-dropdown-panel"
-          onClick={() => setIsTranscriptOpen((open) => !open)}
-          className="flex w-full min-h-[44px] items-center justify-between gap-4 rounded-xl border border-stone-200 bg-white px-4 py-3 text-left transition-colors hover:border-stone-300 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
-        >
-          <div className="flex items-center gap-2 text-xs text-stone-600">
-            <span className="font-medium text-stone-800">Transcript &amp; tekst</span>
-            <span aria-hidden="true" className="text-stone-300">
-              ·
-            </span>
-            <span className="tabular-nums text-stone-500">
-              {dialogueTurns.length}{' '}
-              {dialogueTurns.length === 1 ? 'bericht' : 'berichten'}
-            </span>
-          </div>
-          {isTranscriptOpen ? (
-            <ChevronUp className="h-4 w-4 shrink-0 text-stone-500" aria-hidden="true" />
-          ) : (
-            <ChevronDown className="h-4 w-4 shrink-0 text-stone-500" aria-hidden="true" />
-          )}
-        </button>
-
-        {isTranscriptOpen && (
-          <div
-            id="transcript-dropdown-panel"
-            className="mt-2 rounded-xl border border-stone-200 bg-white p-4"
-          >
-            <div
-              aria-label="Gesprekstranscript"
-              className="max-h-72 space-y-3 overflow-y-auto pr-1"
-            >
-              {dialogueTurns.map((turn: TranscriptTurn) => {
-                const isAgent = turn.role === 'agent';
-                return (
-                  <article
-                    key={turn.id}
-                    className={`max-w-[92%] rounded-xl border px-3.5 py-2.5 ${
-                      isAgent
-                        ? 'mr-auto border-stone-200 bg-[#FAF9F6]'
-                        : 'ml-auto border-amber-200/80 bg-amber-50/50'
-                    }`}
-                  >
-                    <div className="mb-1 flex items-center justify-between gap-4 text-[11px] text-stone-500">
-                      <span className="font-semibold text-stone-800">
-                        {isAgent ? 'Interviewer' : 'Jij'}
-                      </span>
-                      <span className="font-mono tabular-nums">{turn.timestamp}</span>
-                    </div>
-                    <p className="text-sm leading-relaxed text-stone-900 whitespace-pre-wrap">
-                      {turn.text}
-                    </p>
-                  </article>
-                );
-              })}
-
-              {liveInputCaption && (
-                <div className="ml-auto max-w-[92%] rounded-xl border border-amber-200/80 bg-amber-50/40 px-3.5 py-2.5 text-sm text-stone-800">
-                  <span className="mb-1 block text-[11px] font-medium text-stone-500">
-                    Jij (live)...
-                  </span>
-                  {liveInputCaption}
-                </div>
-              )}
-
-              {isLiveAgentSpeaking && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="mr-auto max-w-[92%] rounded-xl border border-amber-300/90 bg-[#FAF9F6] px-3.5 py-2.5 text-sm text-stone-900"
-                >
-                  <div className="mb-1 flex items-center gap-2 text-[11px] font-medium text-amber-900">
-                    <SpeakingBubbleWave mode="speaking" />
-                    <span className="font-semibold">Interviewer</span>
-                    <span aria-hidden="true" className="text-stone-300">
-                      ·
-                    </span>
-                    <span>Spreekt</span>
-                  </div>
-                  <p className="leading-relaxed whitespace-pre-wrap">
-                    {liveOutputCaption || 'Aan het woord...'}
-                  </p>
-                </div>
-              )}
-
-              {isSendingText && !isLiveAgentSpeaking && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="mr-auto max-w-xs rounded-xl border border-amber-200/90 bg-[#FAF9F6] px-3.5 py-2.5 text-xs text-amber-950"
-                >
-                  <div className="flex items-center gap-2">
-                    <SpeakingBubbleWave mode="responding" />
-                    <span className="font-medium">Interviewer antwoordt...</span>
-                  </div>
-                </div>
-              )}
-
-              <div ref={transcriptEndRef} />
-            </div>
-
-            <form
-              onSubmit={handleSubmitText}
-              className="mt-4 flex items-end gap-2.5 border-t border-stone-200/80 pt-3.5"
-            >
-              <div className="flex-1">
-                <label htmlFor="interview-chat-input" className="sr-only">
-                  Typ eventueel een opmerking
-                </label>
-                <textarea
-                  id="interview-chat-input"
-                  rows={2}
-                  value={inputText}
-                  onChange={(e) => setInputText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleSubmitText(e);
-                    }
-                  }}
-                  placeholder="Alleen als spreken niet lukt..."
-                  className="w-full resize-none rounded-lg border border-stone-200 bg-[#FAF9F6] px-3.5 py-2 text-sm text-stone-950 placeholder:text-stone-400 focus:border-amber-800 focus:bg-white focus:outline-none"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={!inputText.trim() || isSendingText}
-                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-stone-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-amber-900 disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700"
-              >
-                <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                Verstuur
-              </button>
-            </form>
-          </div>
-        )}
       </section>
     </main>
   );

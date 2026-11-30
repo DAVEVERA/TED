@@ -1,23 +1,24 @@
 import {
+  ChatModelTier,
+  ModuleId,
+  RequirementStatus,
+} from '../types/interview.ts';
+import type {
   AnnotationKind,
   BottleProfile,
-  ChatModelTier,
   DeveloperAnnotation,
+  ElevenLabsVoiceOption,
   InterviewModule,
   InterviewState,
   LogisticsSpec,
-  ModuleId,
   ProgressMetrics,
   RequirementItem,
-  RequirementStatus,
   StorylineEntry,
   TranscriptTurn,
   VoiceName,
   VoiceSettings,
   VoiceToneStyle,
 } from '../types/interview.ts';
-
-import type { ElevenLabsVoiceOption } from '../types/interview.ts';
 
 export type VoiceOptionMeta = ElevenLabsVoiceOption;
 

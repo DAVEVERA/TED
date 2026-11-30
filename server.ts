@@ -4,12 +4,11 @@ dotenv.config();
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   ActivityHandling,
   EndSensitivity,
-  LiveServerMessage,
+  type LiveServerMessage,
   Modality,
   StartSensitivity,
   type Session,
@@ -21,6 +20,7 @@ import {
   ELEVENLABS_DEFAULT_TTS_MODEL,
   ensureBearsBatchElevenLabsAgent,
   formatElevenLabsError,
+  isElevenLabsConfigured,
   listElevenLabsVoices,
   resolveWorkingDaveVoice,
 } from './server/elevenlabsAgent.ts';
@@ -28,9 +28,9 @@ import {
   buildDutchInterviewerInstruction,
   createGeminiClient,
   createLiveGeminiClient,
-  DossierMutation,
+  type DossierMutation,
   INTERVIEW_TOOL_DECLARATIONS,
-} from './server/interviewAgent';
+} from './server/interviewAgent.ts';
 import {
   applyAnnotationAdd,
   applyBottleUpdate,
@@ -68,7 +68,7 @@ import type {
   InterviewState,
   RequirementStatus,
   VoiceSettings,
-} from './src/types/interview';
+} from './src/types/interview.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
@@ -77,13 +77,24 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
 
+  const publicDir = path.resolve(process.cwd(), 'public');
+  app.get('/favicon.ico', (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.type('image/x-icon');
+    res.sendFile(path.join(publicDir, 'favicon.ico'));
+  });
+  app.get('/favicon.png', (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.type('image/png');
+    res.sendFile(path.join(publicDir, 'favicon.png'));
+  });
+
   app.get('/api/health', (_req, res) => {
     const ai = createGeminiClient();
-    const el = createElevenLabsClient();
     res.json({
       ok: true,
       geminiConfigured: Boolean(ai),
-      elevenLabsConfigured: Boolean(el),
+      elevenLabsConfigured: isElevenLabsConfigured(),
       liveEngine: 'elevenlabs-agents',
       ttsModel: ELEVENLABS_DEFAULT_TTS_MODEL,
       chatModel: 'gemini-4-hydrogen',
@@ -93,7 +104,7 @@ async function startServer() {
   });
 
   app.get('/api/elevenlabs/voices', async (_req, res) => {
-    const el = createElevenLabsClient();
+    const el = await createElevenLabsClient();
     if (!el) {
       res.json({
         configured: false,
@@ -120,7 +131,7 @@ async function startServer() {
 
   app.post('/api/elevenlabs/session', async (req, res) => {
     try {
-      const el = createElevenLabsClient();
+      const el = await createElevenLabsClient();
       if (!el) {
         res.status(503).json({
           error:
@@ -140,9 +151,24 @@ async function startServer() {
       const normalizedVoice = normalizeVoiceSettings(body?.voiceSettings);
       const activeVoice = await resolveWorkingDaveVoice(el);
       const agentId = await ensureBearsBatchElevenLabsAgent(el, activeVoice);
-      const signed = await el.conversationalAi.conversations.getSignedUrl({
-        agentId,
-      });
+      const [webrtcResult, signedResult] = await Promise.allSettled([
+        el.conversationalAi.conversations.getWebrtcToken({ agentId }),
+        el.conversationalAi.conversations.getSignedUrl({ agentId }),
+      ]);
+      const conversationToken =
+        webrtcResult.status === 'fulfilled' ? webrtcResult.value.token : undefined;
+      const signedUrl =
+        signedResult.status === 'fulfilled' ? signedResult.value.signedUrl : undefined;
+
+      if (!conversationToken && !signedUrl) {
+        const firstErr =
+          signedResult.status === 'rejected'
+            ? signedResult.reason
+            : webrtcResult.status === 'rejected'
+              ? webrtcResult.reason
+              : new Error('Kon geen sessietoken of signed URL ophalen.');
+        throw firstErr;
+      }
 
       const systemPrompt = buildDutchInterviewerInstruction(currentState, {
         includeTranscript: true,
@@ -151,7 +177,8 @@ async function startServer() {
       const firstMessage = buildAgentFirstMessage(currentState);
 
       res.json({
-        signedUrl: signed.signedUrl,
+        conversationToken,
+        signedUrl,
         agentId,
         systemPrompt,
         firstMessage,
@@ -362,7 +389,7 @@ Geef uitsluitend de 4 alinea's terug als JSON-array van 4 strings.`;
         | undefined;
       const normalized = normalizeVoiceSettings(body);
 
-      const el = createElevenLabsClient();
+      const el = await createElevenLabsClient();
       if (!el) {
         res.status(503).json({
           error: 'ELEVENLABS_API_KEY ontbreekt op de server.',
@@ -1118,6 +1145,7 @@ Geef uitsluitend de 4 alinea's terug als JSON-array van 4 strings.`;
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,

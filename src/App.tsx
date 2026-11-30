@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -413,13 +413,6 @@ export default function App() {
     }
   }, []);
 
-  const activeRequirement = useMemo(
-    () =>
-      state.requirements.find((r) => r.id === state.activeRequirementId) ??
-      state.requirements[0],
-    [state.requirements, state.activeRequirementId]
-  );
-
   const handleSelectRequirement = useCallback((id: string) => {
     setState((prev) => ({ ...prev, activeRequirementId: id }));
   }, []);
@@ -451,72 +444,67 @@ export default function App() {
     []
   );
 
-  const handleSendTextTurn = useCallback(
-    async (text: string) => {
-      setApiBannerError(null);
-      setIsSendingText(true);
+  const handleSendTextTurn = useCallback(async (text: string) => {
+    setApiBannerError(null);
+    setIsSendingText(true);
 
-      let snapshotAfterUser: InterviewState = state;
-      setState((prev) => {
-        snapshotAfterUser = appendTranscriptTurn(prev, {
-          role: 'client',
-          mode: 'text',
-          timestamp: nowTimeLabel(),
-          linkedRequirementId: prev.activeRequirementId,
-          text,
-        });
-        return snapshotAfterUser;
+    const snapshotAfterUser = appendTranscriptTurn(stateRef.current, {
+      role: 'client',
+      mode: 'text',
+      timestamp: nowTimeLabel(),
+      linkedRequirementId: stateRef.current.activeRequirementId,
+      text,
+    });
+    stateRef.current = snapshotAfterUser;
+    setState(snapshotAfterUser);
+
+    try {
+      const response = await fetch('/api/interview/turn', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: text,
+          state: snapshotAfterUser,
+          model: ChatModelTier.HYDROGEN,
+        }),
       });
 
-      try {
-        const response = await fetch('/api/interview/turn', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: text,
-            state: snapshotAfterUser,
-            model: ChatModelTier.HYDROGEN,
-          }),
-        });
+      const data = (await response.json()) as {
+        reply?: string;
+        mutations?: ClientMutation[];
+        error?: string;
+      };
 
-        const data = (await response.json()) as {
-          reply?: string;
-          mutations?: ClientMutation[];
-          error?: string;
-        };
-
-        if (!response.ok) {
-          throw new Error(data.error || 'Serverfout bij verwerken van het bericht.');
-        }
-
-        setState((prev) => {
-          let updated = prev;
-          if (Array.isArray(data.mutations) && data.mutations.length > 0) {
-            updated = applyClientMutations(updated, data.mutations).nextState;
-          }
-          if (data.reply) {
-            updated = appendTranscriptTurn(updated, {
-              role: 'agent',
-              mode: 'text',
-              timestamp: nowTimeLabel(),
-              linkedRequirementId: updated.activeRequirementId,
-              text: data.reply,
-            });
-          }
-          return updated;
-        });
-      } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Kon geen antwoord ontvangen van de interview-agent.';
-        setApiBannerError(msg);
-      } finally {
-        setIsSendingText(false);
+      if (!response.ok) {
+        throw new Error(data.error || 'Serverfout bij verwerken van het bericht.');
       }
-    },
-    [state]
-  );
+
+      setState((prev) => {
+        let updated = prev;
+        if (Array.isArray(data.mutations) && data.mutations.length > 0) {
+          updated = applyClientMutations(updated, data.mutations).nextState;
+        }
+        if (data.reply) {
+          updated = appendTranscriptTurn(updated, {
+            role: 'agent',
+            mode: 'text',
+            timestamp: nowTimeLabel(),
+            linkedRequirementId: updated.activeRequirementId,
+            text: data.reply,
+          });
+        }
+        return updated;
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Kon geen antwoord ontvangen van de interview-agent.';
+      setApiBannerError(msg);
+    } finally {
+      setIsSendingText(false);
+    }
+  }, []);
 
   const handleExpandBottleCopy = useCallback(
     async (bottle: BottleProfile) => {
@@ -593,7 +581,6 @@ export default function App() {
 
       <CleanInterviewStage
         state={state}
-        activeRequirement={activeRequirement}
         voiceSettings={voiceSettings}
         isSendingText={isSendingText}
         onUpdateVoiceSettings={handleUpdateVoiceSettings}
